@@ -444,7 +444,7 @@ The pipe writes its outputs to `.ironbee/outputs.env` in the clone, which the st
 
 | Variable | Description |
 |----------|-------------|
-| `IRONBEE_VERDICT` | `pass`, `fail`, `not_applicable`, or `unknown` |
+| `IRONBEE_VERDICT` | `pass`, `fail`, `not_applicable`, or `unknown`. The step passes on `pass` and on `not_applicable`, which means the run verified nothing: the report says so and why, and in platform mode the step log also carries a notice |
 | `IRONBEE_MODE` | Where the verification ran: `platform` or `local` |
 | `IRONBEE_JOB_ID` | Verification job id — platform mode only |
 | `IRONBEE_JOB_URL` | IronBee Console link for the run — platform mode only, once the job has started |

@@ -21,6 +21,10 @@ const annotations = require('./annotations.js');
 /** Verdicts that let a run through. */
 const PASSING_VERDICTS = ['pass', 'not_applicable'];
 
+/** Said whenever a platform run passes on `not_applicable`, so a green job that verified nothing is not silent. */
+const NOT_APPLICABLE_NOTICE = 'IronBee verified nothing in this run: the verdict is not_applicable, so the job passes. '
+  + 'The report in the step log says why.';
+
 /**
  * `not_applicable` is a green light, not a missing one: the run looked and found
  * nothing its harness could verify, which is an answer. `unknown` is the absence
@@ -31,15 +35,24 @@ function isPassingVerdict(verdict) {
 }
 
 /**
- * @returns {{ ok: boolean, message: string|null }} `message` is the reason to
- *   print when the gate refuses, and is null when it does not.
+ * @returns {{ ok: boolean, message: string|null, notice?: string }} `message`
+ *   is the reason to print when the gate refuses, and is null when it does not.
+ *   `notice` is said on a pass that verified nothing.
  */
 function gateDecision({ mode, platformExitCode, platformVerdict, localVerdict }) {
   if (mode === 'platform') {
     const code = String(platformExitCode == null ? '' : platformExitCode).trim();
+    const verdict = String(platformVerdict == null ? '' : platformVerdict).trim();
     // Absent, rather than zero: the step that records it never ran.
     if (code === '') {
       return { ok: false, message: 'the verification did not run' };
+    }
+    // The CLI exits 1 for a job that verified nothing, so that a caller reading
+    // the exit status alone never takes it for a pass. This gate reads the
+    // verdict as well, and `not_applicable` is an answer: that one exit, with
+    // that one verdict, passes. Any other exit still fails below.
+    if (code === '1' && verdict === 'not_applicable') {
+      return { ok: true, message: null, notice: NOT_APPLICABLE_NOTICE };
     }
     if (code !== '0') {
       return { ok: false, message: `verification did not pass (exit ${code})` };
@@ -53,6 +66,9 @@ function gateDecision({ mode, platformExitCode, platformVerdict, localVerdict })
         ok: false,
         message: `the verification exited cleanly but produced no passing verdict (${named}) — nothing was verified`,
       };
+    }
+    if (verdict === 'not_applicable') {
+      return { ok: true, message: null, notice: NOT_APPLICABLE_NOTICE };
     }
     return { ok: true, message: null };
   }
@@ -75,13 +91,16 @@ function main() {
   });
 
   if (decision.ok) {
+    if (decision.notice) {
+      annotations.notice(decision.notice);
+    }
     return;
   }
   annotations.error(decision.message);
   process.exitCode = 1;
 }
 
-module.exports = { gateDecision, isPassingVerdict, PASSING_VERDICTS };
+module.exports = { gateDecision, isPassingVerdict, PASSING_VERDICTS, NOT_APPLICABLE_NOTICE };
 
 if (require.main === module) {
   main();

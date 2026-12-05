@@ -184,7 +184,7 @@ read, and the step's output variables when it declares them:
 - IronBee API key never written to `.ironbee/config.json`; provided as `IRONBEE_API_KEY` env on the `ironbee install` and `claude` steps
 - `BITBUCKET_OAUTH_TOKEN` reaches node through the environment and git through the credential helper; it is never on a command line and never printed
 - The pipe performs the commit and the push; the agent only edits files
-- The last step in `run.sh` is the gate that exits with the verification's result. Nothing may be added after it but the exit
+- The last step in `run.sh` is the gate that exits with the verification's result. Nothing may be added after it but the exit. It passes on a `pass` or `not_applicable` verdict. On the platform engine the CLI exits 1 for `not_applicable` on purpose, so exit 1 with that verdict passes, with a notice that nothing was verified; any other non-zero exit fails, as does exit 1 with any other verdict. The report says "Nothing was verified" under a `not_applicable` badge, with the verdict's reason
 
 ## Releasing
 
