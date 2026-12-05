@@ -341,3 +341,44 @@ test('fix cycle: the command line answers true or false', () => {
   assert.equal(fixCycleCli(sessions(['pass'])), 'false');
   assert.equal(fixCycleCli('/nonexistent'), 'false');
 });
+
+// ─── A verdict that verified nothing ─────────────────────────────────────────
+
+const { NOT_APPLICABLE_NOTE } = require('../scripts/build-report.js');
+
+// It passes the gate, so the report has to say in words what the badge does
+// not: nothing was verified, and why.
+test('not applicable: the platform report says nothing was verified, and why', () => {
+  const report = buildPlatformReport(job({
+    result: { status: 'not_applicable', reason: ['the application did not start: the database it needs was unreachable'] },
+  }), OPTIONS);
+  const lines = report.split('\n');
+  const badge = lines.findIndex((line) => line.includes('**NOT_APPLICABLE**'));
+  assert.notEqual(badge, -1);
+  assert.equal(lines[badge + 2], NOT_APPLICABLE_NOTE);
+  assert.match(NOT_APPLICABLE_NOTE, /Nothing was verified/);
+  assert.match(report, /\*\*Why:\*\*\n- the application did not start: the database it needs was unreachable/);
+});
+
+test('not applicable: no note and no reason under any other verdict', () => {
+  for (const status of ['pass', 'fail']) {
+    const report = buildPlatformReport(job({ result: { status, reason: ['a reason'], issues: ['x'] } }), OPTIONS);
+    assert.equal(report.includes('Nothing was verified'), false, status);
+    assert.equal(report.includes('**Why:**'), false, status);
+  }
+});
+
+test('not applicable: the local report says so too, with the verdict\'s reason', () => {
+  const runReport = (dir) => execFileSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'build-report.js'), dir, '1.2.3'], {
+    encoding: 'utf8',
+  });
+  const dir = sessions([]);
+  const file = path.join(dir, 'sessions', 's1', 'agents', 'main', 'actions.jsonl');
+  fs.writeFileSync(file, `${JSON.stringify({
+    type: 'verdict_write', timestamp: 1, verdict: { status: 'not_applicable', reason: 'a type-only change: nothing runs differently' },
+  })}\n`);
+  const report = runReport(dir);
+  assert.ok(report.includes(NOT_APPLICABLE_NOTE));
+  assert.match(report, /\*\*Why:\*\*\n- a type-only change: nothing runs differently/);
+  assert.equal(runReport(sessions(['pass'])).includes('Nothing was verified'), false);
+});

@@ -262,8 +262,9 @@ function stepBody(name) {
 test('run.sh: neither outcome path ships a fix the re-verification rejected', () => {
   for (const id of ['commit-fixes', 'create-fix-pr']) {
     const condition = conditionOf(id);
-    assert.match(condition, /\[ "\$JOB_REVERIFIED_verdict" != fail \]/, id);
-    assert.match(condition, /\[ "\$VERDICT_status" != fail \]/, id);
+    assert.match(condition, /\[ "\$JOB_REVERIFIED_verdict" = pass \]/, id);
+    assert.match(condition, /\[ "\$VERDICT_status" = pass \]/, id);
+    assert.doesNotMatch(condition, /!= fail/, id);
   }
 });
 
@@ -279,7 +280,7 @@ test('run.sh: neither outcome path runs with fixing off', () => {
 // unless a fix step changed files, and then it stages only the paths it touched.
 test('run.sh: neither outcome path stages anything but what the fix touched', () => {
   for (const id of ['commit-fixes', 'create-fix-pr']) {
-    assert.match(conditionOf(id), /\{ \[ "\$PLATFORM_FIX_fixed" = true \] \|\| \[ "\$CLAUDE_VERIFY_fixed" = true \]; \}/, id);
+    assert.match(conditionOf(id), /\{ \{ \[ "\$PLATFORM_FIX_fixed" = true \] && [^\n]+\n\s+\|\| \{ \[ "\$CLAUDE_VERIFY_fixed" = true \] && [^\n]+; \}; \}; then/, id);
   }
   for (const fn of ['step_commit_fixes', 'step_create_fix_pr']) {
     const body = stepBody(fn);
@@ -508,4 +509,84 @@ test('run.sh: every step that reads what was verified takes it from the plan', (
   const config = stepBody('step_configure_ironbee');
   assert.ok(config.indexOf('merge(config, parsed);') < config.indexOf('if (process.env.VERIFICATION_TYPE === "api")'));
   assert.ok(config.indexOf('if (process.env.VERIFICATION_TYPE === "api")') < config.indexOf('fs.writeFileSync(".ironbee/config.json"'));
+});
+
+// ─── A fix is kept only when the verification after it passed ────────────────
+
+/** Whether a step's guard holds in a shell whose variables are `vars`. */
+function conditionHolds(id, vars) {
+  const condition = conditionOf(id).replace(/^\nif /, '').replace(/; then\n\s*$/, '');
+  const assignments = Object.entries(vars).map(([key, value]) => `${key}='${value}'`).join('\n');
+  return require('node:child_process').execFileSync('bash', ['-c', `${assignments}\nif ${condition}; then echo yes; else echo no; fi`], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH },
+  }).trim() === 'yes';
+}
+
+/** A run whose fix round ran on `engine`, with what came after it. */
+function fixedRun(engine, after, extra = {}) {
+  const common = { PLAN_mode: engine, PLAN_can_fix: 'true', IS_FORK: 'false' };
+  return engine === 'platform'
+    ? { ...common, PLATFORM_FIX_fixed: 'true', PLAN_needs_app: 'true', JOB_REVERIFIED_verdict: after, ...extra }
+    : { ...common, CLAUDE_VERIFY_fixed: 'true', VERDICT_status: after, ...extra };
+}
+
+test('outcome: a fix lands only when the verification after it passed, on either engine', () => {
+  for (const [id, event] of [['commit-fixes', 'merge_request'], ['create-fix-pr', 'push']]) {
+    for (const engine of ['platform', 'local']) {
+      assert.equal(conditionHolds(id, { ...fixedRun(engine, 'pass'), EVENT_NAME: event }), true, `${id} ${engine} pass`);
+      for (const after of ['not_applicable', 'fail', 'unknown', '']) {
+        assert.equal(conditionHolds(id, { ...fixedRun(engine, after), EVENT_NAME: event }), false, `${id} ${engine} ${after || 'none'}`);
+      }
+    }
+    // A deployed URL cannot be verified again after the fix: its fix lands as
+    // it always did, and the gate reads the first verdict.
+    assert.equal(conditionHolds(id, { ...fixedRun('platform', '', { PLAN_needs_app: 'false' }), EVENT_NAME: event }), true, `${id} deployed URL`);
+    // No fix, nothing to land.
+    assert.equal(conditionHolds(id, { ...fixedRun('platform', 'pass', { PLATFORM_FIX_fixed: 'false' }), EVENT_NAME: event }), false, `${id} no fix`);
+  }
+});
+
+/** The gate step's FIX_APPLIED, in a shell whose variables are `vars`. */
+function fixApplied(vars) {
+  const body = stepBody('step_gate');
+  const block = body.slice(body.indexOf('  export FIX_APPLIED=false'), body.indexOf('  fi\n', body.indexOf('  export FIX_APPLIED=false')) + 5);
+  assert.match(block, /FIX_APPLIED=true\n\s+fi\n$/);
+  const assignments = Object.entries(vars).map(([key, value]) => `${key}='${value}'`).join('\n');
+  return require('node:child_process').execFileSync('bash', ['-c', `${assignments}\n${block}\necho "$FIX_APPLIED"`], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH },
+  }).trim();
+}
+
+// The gate's "a fix was applied" and the outcome steps' guard count a fix the
+// same way: fixing on in the plan, and an engine that reports it fixed. A fix
+// that lands is one the gate counts, and one the gate counts is one that could
+// have landed had the verification after it passed.
+test('outcome: the gate\'s fix flag and the outcome steps agree on what a fix is', () => {
+  for (const canFix of ['true', 'false']) {
+    for (const platformFixed of ['true', 'false', '']) {
+      for (const claudeFixed of ['true', 'false', '']) {
+        for (const after of ['pass', 'not_applicable']) {
+          const vars = {
+            PLAN_mode: claudeFixed === 'true' ? 'local' : 'platform', PLAN_can_fix: canFix, IS_FORK: 'false', PLAN_needs_app: 'true',
+            PLATFORM_FIX_fixed: platformFixed, CLAUDE_VERIFY_fixed: claudeFixed, JOB_REVERIFIED_verdict: after, VERDICT_status: after,
+          };
+          const label = JSON.stringify(vars);
+          const counted = fixApplied(vars);
+          assert.equal(counted, canFix === 'true' && (platformFixed === 'true' || claudeFixed === 'true') ? 'true' : 'false', label);
+          for (const [id, event] of [['commit-fixes', 'merge_request'], ['create-fix-pr', 'push']]) {
+            if (conditionHolds(id, { ...vars, EVENT_NAME: event })) {
+              assert.equal(counted, 'true', `${id} ${label}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  // A verify-only run that changed files: the gate counts no fix, and nothing lands.
+  const verifyOnly = { PLAN_mode: 'local', PLAN_can_fix: 'false', IS_FORK: 'false', CLAUDE_VERIFY_fixed: 'true', VERDICT_status: 'not_applicable' };
+  assert.equal(fixApplied(verifyOnly), 'false');
+  assert.equal(conditionHolds('commit-fixes', { ...verifyOnly, EVENT_NAME: 'merge_request' }), false);
+  assert.equal(conditionHolds('create-fix-pr', { ...verifyOnly, EVENT_NAME: 'push' }), false);
 });

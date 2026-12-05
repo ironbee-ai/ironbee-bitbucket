@@ -24,6 +24,17 @@ const path = require('path');
 // Bitbucket shows raw HTML as text, and an image takes no size.
 const HEADER = '## ![IronBee](https://ironbee.ai/favicon.png) IronBee Verification Report';
 
+// Under a `not_applicable` badge, which passes the gate: green must not read as verified.
+const NOT_APPLICABLE_NOTE = '> ℹ️ **Nothing was verified.** The run could not verify anything, so this verdict does not say whether the change works.';
+
+/** A verdict's `reason`, a list on the platform and a string in a local verdict, as list entries. */
+function reasonsOf(reason) {
+  if (Array.isArray(reason)) {
+    return reason.filter((entry) => typeof entry === 'string' && entry.trim() !== '');
+  }
+  return typeof reason === 'string' && reason.trim() !== '' ? [reason] : [];
+}
+
 function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === '--fix-cycle') {
@@ -76,6 +87,10 @@ function main() {
   // Verdict badge
   lines.push(formatBadge(finalStatus, cycles.length));
   lines.push('');
+  if (finalStatus === 'not_applicable') {
+    lines.push(NOT_APPLICABLE_NOTE);
+    lines.push('');
+  }
 
   // Banner when the session ended abnormally (e.g., max_turns)
   if (endReason && isAbnormalEnd(endReason)) {
@@ -160,6 +175,10 @@ function buildPlatformReport(job, options) {
 
   lines.push(formatBadge(status, 1));
   lines.push('');
+  if (status === 'not_applicable') {
+    lines.push(NOT_APPLICABLE_NOTE);
+    lines.push('');
+  }
 
   if (job === null) {
     const code = opts.failureCode ? `\`${opts.failureCode}\` — ` : '';
@@ -178,6 +197,9 @@ function buildPlatformReport(job, options) {
   if (result && result.summary) {
     lines.push(renderSummary(result.summary));
     lines.push('');
+  }
+  if (status === 'not_applicable') {
+    lines.push(...formatList('Why', reasonsOf(result && result.reason), '-'));
   }
 
   // `checks` gets a neutral bullet, never a tick: the contract carries no
@@ -422,6 +444,15 @@ function formatCycle(num, cycle, host) {
     lines.push('');
   }
 
+  const reasons = status === 'not_applicable' ? reasonsOf(verdict.reason) : [];
+  if (reasons.length > 0) {
+    lines.push('**Why:**');
+    for (const reason of reasons) {
+      lines.push(`- ${reason}`);
+    }
+    lines.push('');
+  }
+
   if (verdict.checks && verdict.checks.length > 0) {
     lines.push('**Checks:**');
     for (const c of verdict.checks) {
@@ -455,7 +486,10 @@ function hadFixCycle(cycles) {
   return cycles.slice(0, -1).some((cycle) => cycle.verdict && cycle.verdict.status === 'fail');
 }
 
-module.exports = { buildPlatformReport, formatBadge, consoleHost, renderSummary, parseVerdicts, readSessionEvents, hadFixCycle };
+module.exports = {
+  buildPlatformReport, formatBadge, consoleHost, renderSummary, parseVerdicts, readSessionEvents, hadFixCycle,
+  NOT_APPLICABLE_NOTE,
+};
 
 if (require.main === module) {
   main();

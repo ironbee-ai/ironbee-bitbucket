@@ -184,7 +184,7 @@ read, and the step's output variables when it declares them:
 - IronBee API key never written to `.ironbee/config.json`; provided as `IRONBEE_API_KEY` env on the `ironbee install` and `claude` steps
 - `BITBUCKET_OAUTH_TOKEN` reaches node through the environment and git through the credential helper; it is never on a command line and never printed
 - The pipe performs the commit and the push; the agent only edits files
-- The last step in `run.sh` is the gate that exits with the verification's result. Nothing may be added after it but the exit
+- The last step in `run.sh` is the gate that exits with the verification's result. Nothing may be added after it but the exit. It passes on a `pass` verdict, and on `not_applicable` only in a run that applied no fix (`FIX_APPLIED`: fixing on in the plan, and the platform fix step's or the local engine's `fixed`, as the outcome steps count a fix): after a fix it fails, since the fix went unverified. On the platform engine the CLI exits 1 for `not_applicable` on purpose, so exit 1 with that verdict passes under the same rule, with a notice that nothing was verified; any other non-zero exit fails, as does exit 1 with any other verdict. The commit and the fix PR steps keep a fix only when the verification after it passed (`JOB_REVERIFIED_verdict` `pass` on the platform, the local `VERDICT_status` `pass` in the pipe), except on a deployed URL, where none can run and the fix lands as before. The report says "Nothing was verified" under a `not_applicable` badge, with the verdict's reason
 
 ## Releasing
 

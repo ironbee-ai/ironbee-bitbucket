@@ -527,3 +527,35 @@ test('local run: an API turns the backend DevTools on and the browser off, last 
   assert.equal(overridden.backend.enable, true);
   assert.deepEqual(overridden.backend.additionalVerifyPatterns, ['api/**']);
 });
+
+// ─── The gate knows whether a fix was applied ────────────────────────────────
+
+test('gate: a not_applicable after a fix fails the step, and without one passes', () => {
+  const { UNVERIFIED_FIX_MESSAGE, NOT_APPLICABLE_NOTICE } = require('../scripts/gate.js');
+  const gate = (vars) => runStepFunction('step_gate', vars, tempDir(), {});
+  const platform = { PLAN_mode: 'platform', PLATFORM_VERIFY_exit_code: '1', JOB_verdict: 'not_applicable' };
+
+  const fixed = gate({ ...platform, PLAN_can_fix: 'true', PLATFORM_FIX_fixed: 'true' });
+  assert.equal(fixed.status, 1);
+  assert.ok(fixed.stdout.includes(UNVERIFIED_FIX_MESSAGE), fixed.stdout);
+
+  const untouched = gate(platform);
+  assert.equal(untouched.status, 0, untouched.stdout + untouched.stderr);
+  assert.ok(untouched.stdout.includes(NOT_APPLICABLE_NOTICE), untouched.stdout);
+
+  const local = gate({ PLAN_mode: 'local', PLAN_can_fix: 'true', VERDICT_status: 'not_applicable', CLAUDE_VERIFY_fixed: 'true' });
+  assert.equal(local.status, 1);
+  assert.ok(local.stdout.includes(UNVERIFIED_FIX_MESSAGE), local.stdout);
+  assert.equal(gate({ PLAN_mode: 'local', VERDICT_status: 'not_applicable' }).status, 0);
+});
+
+// A verify-only run's agent may still change files, and its fixed flag says so,
+// but nothing it changed is kept: that is no fix, and a final not_applicable
+// is the green answer it would be without one.
+test('gate: a verify-only run\'s changed files are no fix, and its not_applicable passes', () => {
+  const run = runStepFunction('step_gate', {
+    PLAN_mode: 'local', PLAN_can_fix: 'false', CLAUDE_VERIFY_fixed: 'true', VERDICT_status: 'not_applicable',
+  }, tempDir(), {});
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.doesNotMatch(run.stdout, /ERROR:|the fix is unverified/);
+});
