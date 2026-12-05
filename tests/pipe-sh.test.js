@@ -250,6 +250,134 @@ test('pipe: the history is fetched from the repository URL into origin/<branch>'
   assert.equal(git(clone, 'rev-parse', 'origin/main'), git(bare, 'rev-parse', 'main'));
 });
 
+/**
+ * The repository on "bitbucket.org", serving a filtered fetch as Bitbucket
+ * Cloud does: `feature` off `main`, `app.txt` changed in every commit.
+ * Returns a home whose git sends the repository's URL there, a one-commit-deep
+ * clone of a branch, the fork point, and the served repository.
+ */
+function upstreamWithContents() {
+  const upstream = tempDir();
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' }).trim();
+  const commit = (text) => {
+    fs.writeFileSync(path.join(upstream, 'app.txt'), `${text}\n`);
+    git(upstream, 'add', 'app.txt');
+    git(upstream, 'commit', '-q', '-m', text);
+    return git(upstream, 'rev-parse', 'HEAD');
+  };
+  git(upstream, 'init', '-q', '-b', 'main');
+  const forkPoint = commit('fork point');
+  git(upstream, 'checkout', '-q', '-b', 'feature');
+  commit('feature 1');
+  commit('feature 2');
+  git(upstream, 'checkout', '-q', 'main');
+  commit('main 1');
+  const bare = path.join(tempDir(), 'shop.git');
+  git(upstream, 'clone', '-q', '--bare', upstream, bare);
+  git(bare, 'config', 'uploadpack.allowFilter', 'true');
+  git(bare, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const home = tempDir();
+  execFileSync('git', ['config', '--global', `url.file://${bare}.insteadOf`, 'https://bitbucket.org/ironbee/shop.git'], {
+    env: { ...baseEnv(home) },
+  });
+  const clone = (branch) => {
+    const dir = path.join(tempDir(), 'build');
+    execFileSync('git', ['clone', '-q', '--depth', '1', '--branch', branch, `file://${bare}`, dir]);
+    return dir;
+  };
+  return { home, clone, forkPoint, bare };
+}
+
+// The whole history of a large repository is mostly file contents the run
+// never reads. The commits and trees alone answer whether two
+// commits differ, and a diff fetches the contents it shows, from the
+// repository's URL: the clone's `origin` is out of a pipe's reach.
+test('pipe: the history comes without file contents, and a diff fetches the ones it reads', () => {
+  const { home, clone } = upstreamWithContents();
+  const dir = clone('feature');
+  const result = runPipe(dir, {
+    VERIFICATION_AUTO: 'false',
+    BITBUCKET_REPO_IS_PRIVATE: 'false',
+    BITBUCKET_PR_ID: '3',
+    BITBUCKET_BRANCH: 'feature',
+    BITBUCKET_PR_DESTINATION_BRANCH: 'main',
+  }, home);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: baseEnv(home) }).trim();
+  assert.equal(git('rev-parse', '--is-shallow-repository'), 'false');
+  assert.match(git('rev-list', '--objects', '--missing=print', 'HEAD', 'origin/main'), /^\?[0-9a-f]{40,64}$/m);
+  assert.equal(git('config', 'remote.https://bitbucket.org/ironbee/shop.git.promisor'), 'true');
+
+  // The comparison the plan step makes, with nowhere to fetch from: a home that
+  // does not send the URL anywhere, and only the file protocol allowed. A fetch
+  // would fail the command (128).
+  const offline = spawnSync('git', ['diff', '--quiet', '--no-ext-diff', 'HEAD~2', 'HEAD'], { cwd: dir, env: baseEnv(tempDir()) });
+  assert.equal(offline.status, 1);
+  // A diff that shows the contents cannot get them there.
+  assert.equal(spawnSync('git', ['diff', 'HEAD~2', 'HEAD'], { cwd: dir, env: baseEnv(tempDir()) }).status, 128);
+
+  const diff = git('diff', 'origin/main...HEAD');
+  assert.match(diff, /^-fork point$/m);
+  assert.match(diff, /^\+feature 2$/m);
+});
+
+// A server can offer filters and refuse this one, and git saves the filter in
+// the clone before it asks. Left there, the plain fetches would ask with it
+// too, and the clone would stay shallow.
+test('pipe: a refused filter leaves no setting behind, and the whole history still arrives', () => {
+  const { home, clone, forkPoint, bare } = upstreamWithContents();
+  execFileSync('git', ['config', 'uploadpackfilter.allow', 'false'], { cwd: bare });
+  const dir = clone('feature');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  const before = git('config', '--local', '--list');
+  const result = runPipe(dir, { VERIFICATION_AUTO: 'false', BITBUCKET_REPO_IS_PRIVATE: 'false', BITBUCKET_BRANCH: 'feature' }, home);
+
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(git('config', '--local', '--list'), before);
+  assert.equal(git('rev-parse', '--is-shallow-repository'), 'false');
+  assert.equal(git('merge-base', 'HEAD', 'origin/main'), forkPoint);
+  assert.doesNotMatch(git('rev-list', '--objects', '--missing=print', '--all'), /^\?/m);
+});
+
+// A filtered fetch can bring the whole history and still fail on one ref, a
+// branch whose name clashes with a stale one here. The history stands with its
+// settings: without them its left-out contents could not be read, and the
+// plain fetch cannot mend a history that is already complete.
+test('pipe: a filtered history that arrived stands when one ref fails', () => {
+  const { home, clone } = upstreamWithContents();
+  const dir = clone('feature');
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/main/old', 'HEAD'], { cwd: dir });
+  const result = runPipe(dir, { VERIFICATION_AUTO: 'false', BITBUCKET_REPO_IS_PRIVATE: 'false', BITBUCKET_BRANCH: 'feature' }, home);
+
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: baseEnv(home) }).trim();
+  assert.equal(git('rev-parse', '--is-shallow-repository'), 'false');
+  assert.match(git('rev-list', '--objects', '--missing=print', 'HEAD'), /^\?[0-9a-f]{40,64}$/m);
+  assert.equal(git('config', 'remote.https://bitbucket.org/ironbee/shop.git.promisor'), 'true');
+  assert.match(git('diff', 'HEAD~2', 'HEAD'), /^-fork point$/m);
+});
+
+// In a private repository only the pipe's own calls carry the token a fetch of
+// left-out contents needs, and the agent, the CLI and the step's later lines
+// read old contents locally: the history comes whole, as before. A repository
+// Bitbucket does not call public is private.
+test('pipe: a private repository, or one not called public, gets the whole history', () => {
+  for (const isPrivate of ['true', '']) {
+    const { home, clone, forkPoint } = upstreamWithContents();
+    const dir = clone('feature');
+    const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    const before = git('config', '--local', '--list');
+    const result = runPipe(dir, { VERIFICATION_AUTO: 'false', BITBUCKET_REPO_IS_PRIVATE: isPrivate, BITBUCKET_BRANCH: 'feature' }, home);
+
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(git('config', '--local', '--list'), before, isPrivate);
+    assert.equal(git('rev-parse', '--is-shallow-repository'), 'false', isPrivate);
+    assert.equal(git('merge-base', 'HEAD', 'origin/main'), forkPoint, isPrivate);
+    assert.doesNotMatch(git('rev-list', '--objects', '--missing=print', '--all'), /^\?/m, isPrivate);
+  }
+});
+
 // ─── The pipe, its tools stood in for ────────────────────────────────────────
 
 /**
@@ -383,6 +511,35 @@ test('pipe: a branch whose main moved far ahead still diffs from where it left m
   assert.match(prompt, new RegExp(`^Diff target: ${forkPoint}$`, 'm'));
   assert.equal(execFileSync('git', ['rev-parse', '--is-shallow-repository'], { cwd: dir, encoding: 'utf8' }).trim(), 'false');
   assert.doesNotMatch(result.stdout, /measured from its commit's parent alone/);
+});
+
+// A git that predates the filter refuses the option. The history still arrives.
+test('pipe: a git without the filter takes the whole history', () => {
+  const { home, clone, forkPoint } = upstreamWithFeature(60);
+  const dir = clone('feature');
+  const real = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const bin = tempDir();
+  fs.writeFileSync(path.join(bin, 'git'), [
+    '#!/bin/bash',
+    'for arg in "$@"; do',
+    `  case "$arg" in --filter=*) touch "${bin}/asked"; echo "error: unknown option" >&2; exit 129 ;; esac`,
+    'done',
+    `exec "${real}" "$@"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const result = runPipe(dir, {
+    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    VERIFICATION_AUTO: 'false',
+    BITBUCKET_REPO_IS_PRIVATE: 'false',
+    BITBUCKET_BRANCH: 'feature',
+  }, home);
+
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(fs.existsSync(path.join(bin, 'asked')), 'the filter was not asked for');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  assert.equal(git('rev-parse', '--is-shallow-repository'), 'false');
+  assert.equal(git('merge-base', 'HEAD', 'origin/main'), forkPoint);
+  assert.doesNotMatch(git('rev-list', '--objects', '--missing=print', '--all'), /^\?/m);
 });
 
 // When the base cannot be found, a push off the main branch says it reads its
