@@ -546,3 +546,47 @@ test('outcome: a fix lands only when the verification after it passed, on either
     assert.equal(conditionHolds(id, { ...fixedRun('platform', 'pass', { PLATFORM_FIX_fixed: 'false' }), EVENT_NAME: event }), false, `${id} no fix`);
   }
 });
+
+/** The gate step's FIX_APPLIED, in a shell whose variables are `vars`. */
+function fixApplied(vars) {
+  const body = stepBody('step_gate');
+  const block = body.slice(body.indexOf('  export FIX_APPLIED=false'), body.indexOf('  fi\n', body.indexOf('  export FIX_APPLIED=false')) + 5);
+  assert.match(block, /FIX_APPLIED=true\n\s+fi\n$/);
+  const assignments = Object.entries(vars).map(([key, value]) => `${key}='${value}'`).join('\n');
+  return require('node:child_process').execFileSync('bash', ['-c', `${assignments}\n${block}\necho "$FIX_APPLIED"`], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH },
+  }).trim();
+}
+
+// The gate's "a fix was applied" and the outcome steps' guard count a fix the
+// same way: fixing on in the plan, and an engine that reports it fixed. A fix
+// that lands is one the gate counts, and one the gate counts is one that could
+// have landed had the verification after it passed.
+test('outcome: the gate\'s fix flag and the outcome steps agree on what a fix is', () => {
+  for (const canFix of ['true', 'false']) {
+    for (const platformFixed of ['true', 'false', '']) {
+      for (const claudeFixed of ['true', 'false', '']) {
+        for (const after of ['pass', 'not_applicable']) {
+          const vars = {
+            PLAN_mode: claudeFixed === 'true' ? 'local' : 'platform', PLAN_can_fix: canFix, IS_FORK: 'false', PLAN_needs_app: 'true',
+            PLATFORM_FIX_fixed: platformFixed, CLAUDE_VERIFY_fixed: claudeFixed, JOB_REVERIFIED_verdict: after, VERDICT_status: after,
+          };
+          const label = JSON.stringify(vars);
+          const counted = fixApplied(vars);
+          assert.equal(counted, canFix === 'true' && (platformFixed === 'true' || claudeFixed === 'true') ? 'true' : 'false', label);
+          for (const [id, event] of [['commit-fixes', 'merge_request'], ['create-fix-pr', 'push']]) {
+            if (conditionHolds(id, { ...vars, EVENT_NAME: event })) {
+              assert.equal(counted, 'true', `${id} ${label}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  // A verify-only run that changed files: the gate counts no fix, and nothing lands.
+  const verifyOnly = { PLAN_mode: 'local', PLAN_can_fix: 'false', IS_FORK: 'false', CLAUDE_VERIFY_fixed: 'true', VERDICT_status: 'not_applicable' };
+  assert.equal(fixApplied(verifyOnly), 'false');
+  assert.equal(conditionHolds('commit-fixes', { ...verifyOnly, EVENT_NAME: 'merge_request' }), false);
+  assert.equal(conditionHolds('create-fix-pr', { ...verifyOnly, EVENT_NAME: 'push' }), false);
+});

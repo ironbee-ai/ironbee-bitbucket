@@ -18,7 +18,7 @@
 
 const annotations = require('./annotations.js');
 
-/** Verdicts that let a run through. */
+/** Verdicts that let a run through; `not_applicable` only in a run that applied no fix. */
 const PASSING_VERDICTS = ['pass', 'not_applicable'];
 
 /** Said whenever a platform run passes on `not_applicable`, so a green job that verified nothing is not silent. */
@@ -33,8 +33,10 @@ const UNVERIFIED_FIX_MESSAGE = 'a fix was applied, and the verification after it
 
 /**
  * `not_applicable` is a green light, not a missing one: the run looked and found
- * nothing its harness could verify, which is an answer. `unknown` is the absence
- * of an answer and fails, as does a verdict that never arrived.
+ * nothing its harness could verify, which is an answer. It passes only in a run
+ * that applied no fix: after one, the fix went unverified ({@link
+ * UNVERIFIED_FIX_MESSAGE}). `unknown` is the absence of an answer and fails, as
+ * does a verdict that never arrived.
  */
 function isPassingVerdict(verdict) {
   return PASSING_VERDICTS.includes(String(verdict == null ? '' : verdict).trim());

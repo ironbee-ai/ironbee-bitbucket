@@ -1835,9 +1835,11 @@ step_gate() {
   export PLATFORM_CODE="${PLATFORM_REVERIFY_exit_code:-$PLATFORM_VERIFY_exit_code}"
   export PLATFORM_VERDICT="${JOB_REVERIFIED_verdict:-$JOB_verdict}"
   export LOCAL_VERDICT="$VERDICT_status"
-  # A not_applicable after a fix leaves the fix unverified, so it fails.
+  # A not_applicable after a fix leaves the fix unverified, so it fails. A fix
+  # counts as the outcome steps count it: only where fixing was on, since a
+  # verify-only run's changed files are kept nowhere.
   export FIX_APPLIED=false
-  if [ "$PLATFORM_FIX_fixed" = true ] || [ "$CLAUDE_VERIFY_fixed" = true ]; then
+  if [ "$PLAN_can_fix" = true ] && { [ "$PLATFORM_FIX_fixed" = true ] || [ "$CLAUDE_VERIFY_fixed" = true ]; }; then
     FIX_APPLIED=true
   fi
 
