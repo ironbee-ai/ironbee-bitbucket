@@ -208,6 +208,31 @@ function resolveMode({ verificationMode, hasAnthropicCredential, repositoryPriva
   };
 }
 
+// ─── What is verified ────────────────────────────────────────────────────────
+
+const TYPE_WEB = 'web';
+const TYPE_API = 'api';
+const VERIFICATION_TYPES = [TYPE_WEB, TYPE_API];
+
+/**
+ * A web application, verified in a browser, or an API, verified by calling
+ * it. The value is the CLI's own target word, so the platform runs the harness
+ * for it. Empty is the declared default.
+ */
+function resolveVerificationType(value) {
+  const requested = String(value == null ? '' : value).trim().toLowerCase();
+  if (requested === '') {
+    return { type: TYPE_WEB, error: null };
+  }
+  if (VERIFICATION_TYPES.includes(requested)) {
+    return { type: requested, error: null };
+  }
+  return {
+    type: null,
+    error: `VERIFICATION_TYPE must be one of ${VERIFICATION_TYPES.join(', ')} (got '${String(value).trim()}')`,
+  };
+}
+
 // ─── The target ──────────────────────────────────────────────────────────────
 
 /**
@@ -569,6 +594,7 @@ function skippedPlan(eventName) {
     modeReason: '',
     target: null,
     needsApp: false,
+    verificationType: '',
     canFix: false,
     diffBase: '',
     verbose: false,
@@ -626,6 +652,12 @@ function resolvePlan(input) {
   });
   if (modeError) {
     errors.push(modeError);
+  }
+  // Both engines verify either: the platform with the harness the CLI's target
+  // word names, the runner with the backend DevTools in place of the browser.
+  const { type: verificationType, error: typeError } = resolveVerificationType(input.verificationType);
+  if (typeError) {
+    errors.push(typeError);
   }
 
   if (mode === MODE_LOCAL && !hasAnthropicCredential) {
@@ -710,6 +742,7 @@ function resolvePlan(input) {
     warnings,
     mode,
     modeReason: reason,
+    verificationType,
     target,
     cliArgs,
     canFix,
@@ -744,6 +777,7 @@ function resolvePlan(input) {
 function readInput() {
   return {
     verificationMode: process.env.INPUT_VERIFICATION_MODE,
+    verificationType: process.env.INPUT_VERIFICATION_TYPE,
     anthropicApiKey: process.env.INPUT_ANTHROPIC_API_KEY,
     claudeCodeOauthToken: process.env.INPUT_CLAUDE_CODE_OAUTH_TOKEN,
     ironbeeApiKey: process.env.INPUT_IRONBEE_API_KEY,
@@ -800,6 +834,7 @@ function readInput() {
 function writeOutputs(plan) {
   const outputs = [
     ['mode', plan.mode || ''],
+    ['verification_type', plan.verificationType || ''],
     ['target_kind', plan.target ? plan.target.kind : ''],
     ['target_port', plan.target && plan.target.kind === 'tunnel' ? String(plan.target.port) : ''],
     ['target_host', plan.target && plan.target.kind === 'tunnel' ? plan.target.host : ''],
@@ -886,6 +921,11 @@ function main() {
   }
 
   console.log(`IronBee verification mode: ${plan.mode} — ${plan.modeReason}`);
+  if (plan.verificationType === TYPE_API) {
+    console.log(plan.mode === MODE_LOCAL
+      ? 'Verifying an API, by calling it: the backend DevTools are on, the browser DevTools off, and no browser is installed'
+      : 'Verifying an API, by calling it');
+  }
   if (plan.target.kind === 'url') {
     console.log(`Target: ${plan.target.url}`);
   } else {
@@ -908,6 +948,7 @@ module.exports = {
   emitSecretHeaderArgs,
   emitHeaderLines,
   resolveMode,
+  resolveVerificationType,
   resolveTarget,
   resolveRepoBinding,
   resolveDiffBase,

@@ -4,7 +4,7 @@ Bitbucket Pipe for IronBee CLI — Verify and fix code changes using IronBee Dev
 
 ## Project Overview
 
-This is a **Bitbucket Pipe** that orchestrates [IronBee CLI](https://github.com/ironbee-ai/ironbee-cli) and [Claude Code CLI](https://github.com/anthropics/claude-code) to automatically verify code changes in a browser and fix issues found. Supports pull request, branch push, `custom:` (manual) and scheduled pipelines.
+This is a **Bitbucket Pipe** that orchestrates [IronBee CLI](https://github.com/ironbee-ai/ironbee-cli) and [Claude Code CLI](https://github.com/anthropics/claude-code) to automatically verify code changes against a running application (a web application in a browser, or an API by calling it, as `VERIFICATION_TYPE` says) and fix issues found. Supports pull request, branch push, `custom:` (manual) and scheduled pipelines.
 
 **It is the GitHub Action [ironbee-action](https://github.com/ironbee-ai/ironbee-action), and must behave exactly like it.** Same inputs (as variables), same defaults, same decision logic, same messages, same report, same step order, same comments. The only differences are the ones Bitbucket forces (below). A change to the action is ported here by copying, and a change here that is not Bitbucket-forced belongs in the action first. The GitLab component ([ironbee-gitlab](https://gitlab.com/ironbee-ai/ironbee-gitlab)) is the same port for GitLab; this one started from it, so a diff against either shows the host-forced lines.
 
@@ -21,7 +21,7 @@ Consumers use it as a step of their `bitbucket-pipelines.yml`:
 
 ## Two verification modes
 
-The verification runs either on the **IronBee platform** (a verification job created through `ironbee verify run web`, followed to a verdict) or **locally** (Claude Code inside the pipe). `VERIFICATION_MODE` picks; `auto` reads the repository's visibility and whether an Anthropic credential is set.
+The verification runs either on the **IronBee platform** (a verification job created through `ironbee verify run web` or `ironbee verify run api`, as `VERIFICATION_TYPE` says, followed to a verdict) or **locally** (Claude Code inside the pipe). `VERIFICATION_MODE` picks; `auto` reads the repository's visibility and whether an Anthropic credential is set.
 
 Everything after the verdict is shared: the fix round, the commit, the pull request, the report. That is why the agent does not commit — where a fix lands depends on the trigger, and a step decides it.
 
@@ -34,6 +34,10 @@ collector of this run's stage, resolved by `resolve-plan.js` so an empty variabl
 names the default stage) and `IRONBEE_API_KEY` in their environment. A service whose
 OTel collector reads them ships its traces and logs into the verification session.
 Nothing is written to disk for it; the values live only in those steps' environments.
+
+## A web application or an API
+
+`VERIFICATION_TYPE` (`web` by default, or `api`) is resolved and checked by `resolve-plan.js` and published as the plan's `verification_type` output. On the platform it is the CLI's target word, `ironbee verify run "$VERIFICATION_TYPE"`, in both the verification and the re-verification: the CLI's two targets take the same options, so nothing else differs. In the pipe, an API is verified with the backend DevTools, whose protocol calls are the backend cycle's evidence: the `Configure IronBee` step turns `backend` on and `browser` off after the `IRONBEE_EXTRA_CONFIG` merge, so no setting brings the browser back, and the Chromium install is skipped. The Playwright cache is the step's own, so it is restored and saved as the step declares it, and an API run puts nothing in it. The local prompt says the application is an API verified by calling it, and asks for requests and responses as evidence instead of screenshots. A deployed API answering 401 or 403 to the reachability check is a warning, not the deployment-protection refusal, and its advice follows the engine: `APP_SECRET_HEADERS` or `VERIFICATION_PROMPT` on the platform, `VERIFICATION_PROMPT` alone in the pipe, where the headers do nothing, and a check that carried `APP_SECRET_HEADERS` and was still refused is told to check the credentials in them. The fix round's prompt reads the type too.
 
 ## Architecture
 
@@ -58,7 +62,7 @@ A pipe is a **Docker image**, which Bitbucket runs as a container on the step's 
 9. **Timeout** — the floor is printed as the `max-time` the step needs; a pipe cannot read its step's `max-time`, so nothing is compared with it.
 10. **The network** — a pipe is a container on the step's Docker service: its `localhost` is its own, and an application started with `docker compose` publishes its ports on the service, reached as `host.docker.internal`. `isNonRoutableHost` counts that name as non-routable, `resolve-plan.js` puts the tunnel target's host in `target_host`, and for a host other than the loopback `forward-port.js` bridges `127.0.0.1:<port>` to it once the upstream answers.
 11. **Outputs** — the action's `outputs:` are `.ironbee/outputs.env` (`IRONBEE_VERDICT`, `IRONBEE_MODE`, `IRONBEE_JOB_ID`, `IRONBEE_JOB_URL`, `IRONBEE_ARTIFACTS_URL`, `IRONBEE_PLATFORM_PUBLISHES`), and the same lines are appended to the step's `BITBUCKET_PIPELINES_VARIABLES_PATH` before the gate when the pipe can reach it, for a step that declares them in `output-variables:`.
-12. **Cache and artifacts** — the step's custom cache (`.cache/ms-playwright` in the clone, where `pipe.sh` points `PLAYWRIGHT_BROWSERS_PATH`, kept out of git) and `artifacts:` (`.ironbee/upload/**`) replace `actions/cache` and `actions/upload-artifact`. `.ironbee/upload/` is created before the first step and filled at the action's upload steps with what they upload; the artifacts link is the step's page.
+12. **Cache and artifacts** — the step's custom cache (`.cache/ms-playwright` in the clone, where `pipe.sh` points `PLAYWRIGHT_BROWSERS_PATH`, kept out of git) and `artifacts:` (`.ironbee/upload/**`) replace `actions/cache` and `actions/upload-artifact`. The action skips its cache for an API; the step's cache is the step's to declare, so an API run restores and saves it as declared and installs nothing into it. `.ironbee/upload/` is created before the first step and filled at the action's upload steps with what they upload; the artifacts link is the step's page.
 13. **The image** — ours, so Setup Node and installing `jq` are gone: Node 22, git, jq, curl, and the Docker CLI with Buildx and Compose (the step image's Docker CLI only starts the pipe). `IS_SANDBOX=1` lets Claude Code skip permissions as root, which the pipe runs as; the git identity is `IronBee <commits-noreply@bitbucket.org>`, Bitbucket's own address for commits a pipeline makes.
 14. **Skipping CI on the fix** — GitHub starts no workflow for a `GITHUB_TOKEN` push; Bitbucket starts a pipeline for every push, and `[skip ci]` in the commit message skips it, so both fix commit messages end in ` [skip ci]`. Bitbucket takes no push option.
 
@@ -70,7 +74,8 @@ pipe.sh                     # the entry point: variables -> INPUT_*, git, the co
 Dockerfile                  # the image: node:22-bookworm, git, jq, curl, Docker CLI + Buildx + Compose
 scripts/
   run.sh                    # the pipe's body: action.yml's steps, one to one
-  resolve-plan.js           # mode, target, port, repo binding, CLI flags, budget floor
+  resolve-plan.js           # mode, what is verified (web / api), target, port, repo binding,
+                            #   CLI flags, budget floor
   read-job.js               # `ironbee verify --json` output -> verdict / job_id / job_url /
                             #   failure_code / platform_publishes
   build-report.js           # report markdown, from artifacts (local) or a job body (platform)
@@ -108,7 +113,7 @@ Grouped by area in `pipe.yml` and in `pipe.sh`'s table, in the action's order, a
 **IronBee — config & hygiene:** `IRONBEE_EXTRA_CONFIG` (raw JSON, deep-merged into `.ironbee/config.json`), `IRONBEE_EXCLUDE_FILES`
 **Claude auth (one required for local mode and fixing):** `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`
 **Claude Code — install & runtime (local only):** `CLAUDE_CODE_CLI_VERSION`, `CLAUDE_CODE_MODEL`, `CLAUDE_CODE_MAX_TURNS`, `CLAUDE_CODE_ARGS`
-**What to verify:** `VERIFICATION_PROMPT`, `VERIFICATION_AUTO`, `VERIFICATION_APPLY_FIX`
+**What to verify:** `VERIFICATION_TYPE`, `VERIFICATION_PROMPT`, `VERIFICATION_AUTO`, `VERIFICATION_APPLY_FIX`
 **App:** `APP_INSTALL_COMMAND`, `APP_BUILD_COMMAND`, `APP_START_COMMAND`, `APP_URL`, `APP_PORT`, `APP_RESTART_COMMAND`, `APP_LOGS_COMMAND`, `APP_WAIT_SECONDS`, `APP_HEADERS`, `APP_SECRET_HEADERS`
 **Bitbucket:** `BITBUCKET_OAUTH_TOKEN`, `EVENT_NAME`
 **Options:** `WORKING_DIRECTORY`, `VERBOSE`

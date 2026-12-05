@@ -433,3 +433,97 @@ test('output variables: a file the pipe cannot reach is left alone', () => {
   });
   assert.equal(fs.existsSync(path.join(dir, 'missing')), false);
 });
+
+// ─── What is verified: a web application or an API ───────────────────────────
+
+/**
+ * A step function of run.sh, run as run_step runs it: after the helpers, in a
+ * shell with `vars` as its own variables (run.sh keeps the inputs unexported),
+ * under `set -eo pipefail`, its outputs to IRONBEE_OUTPUT.
+ */
+function runStepFunction(name, vars, cwd, env) {
+  const text = fs.readFileSync(RUN_SH, 'utf8');
+  const start = text.indexOf(`\n${name}() {\n`);
+  assert.notEqual(start, -1, `${name} not found`);
+  const fn = text.slice(start + 1, text.indexOf('\n}\n', start) + 2);
+  const quote = (value) => `'${String(value).replace(/'/g, '\'\\\'\'')}'`;
+  const assignments = Object.entries(vars).map(([key, value]) => `${key}=${quote(value)}`).join('\n');
+  return spawnSync('bash', ['-c', `source "${RUN_SH}"\n${fn}\n${assignments}\nset -eo pipefail\n${name}`], {
+    cwd,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, IRONBEE_BITBUCKET_HOME: ROOT, IRONBEE_OUTPUT: path.join(cwd, 'step-output'), ...env },
+  });
+}
+
+/** A directory whose `ironbee` prints the arguments it was called with. */
+function cliStub() {
+  const bin = tempDir();
+  fs.writeFileSync(path.join(bin, 'ironbee'), '#!/usr/bin/env bash\nprintf \'argv=%s\\n\' "$*"\n', { mode: 0o755 });
+  return { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+}
+
+// The CLI's target word comes from the plan, in both places the CLI runs, and
+// everything else it is handed stays as it was.
+test('platform run: the CLI gets the target word, and everything else as before', () => {
+  for (const type of ['api', 'web']) {
+    const dir = tempDir();
+    const result = runStepFunction('step_platform_verify', {
+      PLAN_cli_args: '--port\n3000\n--pr\n7\n--json',
+      PLAN_verification_type: type,
+      INPUT_APP_SECRET_HEADERS: 'X-Bypass: s3cret',
+      INPUT_VERIFICATION_PROMPT: '',
+    }, dir, cliStub());
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(fs.readFileSync(path.join(dir, '.ironbee', 'raw-output.txt'), 'utf8'),
+      new RegExp(`^argv=verify run ${type} --port 3000 --pr 7 --json --secret-header X-Bypass: s3cret$`, 'm'));
+  }
+});
+
+test('re-verification: the CLI gets the same target word', () => {
+  const dir = tempDir();
+  fs.mkdirSync(path.join(dir, '.ironbee', 'artifacts'), { recursive: true });
+  const result = runStepFunction('step_platform_reverify', {
+    PLAN_cli_args: '--port\n3000\n--json',
+    PLAN_verification_type: 'api',
+    INPUT_APP_SECRET_HEADERS: '',
+    INPUT_APP_START_COMMAND: 'true',
+    INPUT_VERIFICATION_PROMPT: '',
+  }, dir, cliStub());
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(fs.readFileSync(path.join(dir, '.ironbee', 'raw-output.txt'), 'utf8'), /^argv=verify run api --port 3000 --json$/m);
+});
+
+/** The configuration the local engine writes, for `vars`. */
+function localConfig(vars) {
+  const dir = tempDir();
+  const result = runStepFunction('step_configure_ironbee', {
+    INPUT_IRONBEE_COLLECTOR_URL: '',
+    INPUT_IRONBEE_BROWSER_DEVTOOLS: 'true',
+    INPUT_IRONBEE_BACKEND_DEVTOOLS: 'false',
+    INPUT_IRONBEE_NODE_DEVTOOLS: 'true',
+    INPUT_IRONBEE_PYTHON_DEVTOOLS: 'false',
+    INPUT_IRONBEE_TERMINAL_DEVTOOLS: 'false',
+    INPUT_IRONBEE_EXTRA_CONFIG: '',
+    ...vars,
+  }, dir, {});
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return JSON.parse(fs.readFileSync(path.join(dir, '.ironbee', 'config.json'), 'utf8'));
+}
+
+test('local run: an API turns the backend DevTools on and the browser off, last of all', () => {
+  const web = localConfig({ PLAN_verification_type: 'web' });
+  assert.deepEqual([web.browser.enable, web.backend.enable, web.node.enable], [true, false, true]);
+
+  const api = localConfig({ PLAN_verification_type: 'api' });
+  assert.deepEqual([api.browser.enable, api.backend.enable, api.node.enable], [false, true, true]);
+
+  // A setting that turns the browser back on, or the backend off, loses: no
+  // browser is installed, and the backend is what calls the API.
+  const overridden = localConfig({
+    PLAN_verification_type: 'api',
+    INPUT_IRONBEE_EXTRA_CONFIG: '{"browser":{"enable":true},"backend":{"enable":false,"additionalVerifyPatterns":["api/**"]}}',
+  });
+  assert.equal(overridden.browser.enable, false);
+  assert.equal(overridden.backend.enable, true);
+  assert.deepEqual(overridden.backend.additionalVerifyPatterns, ['api/**']);
+});

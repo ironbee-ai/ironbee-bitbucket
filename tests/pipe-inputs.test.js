@@ -477,3 +477,35 @@ test('run.sh: the gate is the last step', () => {
   const steps = [...RUN_SH.matchAll(/^\s+run_step ([a-z-]+) /gm)].map((match) => match[1]);
   assert.equal(steps[steps.length - 1], 'gate');
 });
+
+// ─── What is verified: a web application or an API ───────────────────────────
+
+// The CLI's target word comes from the plan, which checked it, in both places
+// the CLI runs. A literal `web` left in either would verify an API in a browser.
+test('run.sh: both CLI calls take the target word from the plan', () => {
+  assert.doesNotMatch(RUN_SH, /verify run web\b/);
+  for (const fn of ['step_platform_verify', 'step_platform_reverify']) {
+    assert.match(stepBody(fn), /\n\s+export VERIFICATION_TYPE="\$PLAN_verification_type"\n/, fn);
+    assert.match(stepBody(fn), /ironbee verify run "\$VERIFICATION_TYPE" "\$\{ARGS\[@\]\}"/, fn);
+  }
+  assert.match(stepBody('step_plan'), /\n\s+export INPUT_VERIFICATION_MODE INPUT_VERIFICATION_TYPE /);
+  assert.equal(defaultOf('VERIFICATION_TYPE'), 'web');
+});
+
+// No browser for an API: its configuration keeps the browser DevTools off, so
+// nothing launches one, and the install is skipped. The DevTools themselves
+// serve the backend platform too.
+test('run.sh: the browser is installed for a web application alone', () => {
+  assert.match(conditionOf('install-chromium'), /^\nif success && \[ "\$PLAN_mode" = local \] && \[ "\$PLAN_verification_type" != api \]; then\n\s+$/);
+  assert.match(conditionOf('install-devtools'), /^\nif success && \[ "\$PLAN_mode" = local \]; then\n\s+$/);
+});
+
+test('run.sh: every step that reads what was verified takes it from the plan', () => {
+  for (const fn of ['step_check_deployment', 'step_configure_ironbee', 'step_build_prompt', 'step_platform_fix']) {
+    assert.match(stepBody(fn), /\n\s+export VERIFICATION_TYPE="\$PLAN_verification_type"\n/, fn);
+  }
+  // Applied after the extra configuration is merged, so it cannot be undone.
+  const config = stepBody('step_configure_ironbee');
+  assert.ok(config.indexOf('merge(config, parsed);') < config.indexOf('if (process.env.VERIFICATION_TYPE === "api")'));
+  assert.ok(config.indexOf('if (process.env.VERIFICATION_TYPE === "api")') < config.indexOf('fs.writeFileSync(".ironbee/config.json"'));
+});

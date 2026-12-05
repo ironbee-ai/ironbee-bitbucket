@@ -382,13 +382,15 @@ test('pipe: a private repository, or one not called public, gets the whole histo
 
 /**
  * Stand-ins for what the pipe installs and calls. npm and npx install nothing;
- * `ironbee install` writes the files the real one does; `claude` keeps its
+ * `ironbee install` writes the files the real one does, and `ironbee verify`
+ * adds its arguments to STUB_IRONBEE_ARGS; `claude` keeps its
  * prompt in STUB_PROMPT, writes its session as the CLI does (the main agent's
  * `agents/main/` directory), submits the verdict STUB_VERDICT names (after
  * those STUB_VERDICTS lists, when set), stages STUB_GIT_ADD as an agent might
  * and, given
  * STUB_EDIT, edits that file as a fix would; `curl` keeps its arguments and the
- * headers it was handed, and answers 200 only with the header STUB_PASS names.
+ * headers it was handed, and answers 200 only with the header STUB_PASS names,
+ * or STUB_STATUS whatever it was handed.
  */
 function stubBin() {
   const bin = tempDir();
@@ -402,6 +404,7 @@ function stubBin() {
     'case "$1" in',
     '  --version) echo 0.0.0 ;;',
     '  install) mkdir -p .claude && echo "{}" > .mcp.json && echo "{}" > .claude/settings.json ;;',
+    '  verify) printf "%s\\n" "$*" >> "${STUB_IRONBEE_ARGS:-/dev/null}" ;;',
     'esac',
   ]);
   stub('claude', [
@@ -424,6 +427,7 @@ function stubBin() {
     '  shift',
     'done',
     'if [ -n "${STUB_REDIRECT:-}" ]; then printf "302 %s" "$STUB_REDIRECT"; exit 0; fi',
+    'if [ -n "${STUB_STATUS:-}" ]; then printf "%s " "$STUB_STATUS"; exit 0; fi',
     'if grep -qxF "$STUB_PASS" "$STUB_CURL_HEADERS"; then printf 200; else printf 403; fi',
   ]);
   return bin;
@@ -736,4 +740,79 @@ test('pipe: a local run\'s reachability check sends no headers', () => {
   assert.equal(headers, '');
   assert.match(result.stdout, /ERROR:.*https:\/\/preview\.example\.com answers 403 — it is behind deployment protection/);
   assert.doesNotMatch(args, /(^| )(-L|--location)( |$)/);
+});
+
+// ─── What is verified: a web application or an API ───────────────────────────
+
+// An API in the pipe: the plan says so, the configuration has the backend on
+// and the browser off, no browser is installed, and the prompt asks for calls,
+// not screenshots. A web application's run is as before.
+test('pipe: a local API run installs no browser, and its prompt says it is verified by calling it', () => {
+  const dir = gitRepo();
+  const { result, prompt } = localPipe(dir, { VERIFICATION_TYPE: 'api' });
+
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^Verifying an API, by calling it: the backend DevTools are on, the browser DevTools off, and no browser is installed$/m);
+  assert.match(result.stdout, /Install IronBee DevTools/);
+  assert.doesNotMatch(result.stdout, /Install Chromium and system dependencies/);
+  const config = JSON.parse(fs.readFileSync(path.join(dir, '.ironbee', 'config.json'), 'utf8'));
+  assert.deepEqual([config.browser.enable, config.backend.enable], [false, true]);
+  assert.match(prompt, /## What is verified\nThe application is an API\. Verify it by calling it/);
+  assert.match(prompt, /Save each request you made and the response it got there, one file per call\./);
+  assert.doesNotMatch(prompt, /screenshots|recordings/);
+
+  const web = localPipe(gitRepo(), {});
+  assert.equal(web.result.status, 0, web.result.stdout + web.result.stderr);
+  assert.match(web.result.stdout, /Install Chromium and system dependencies/);
+  assert.doesNotMatch(web.prompt, /What is verified|is an API/);
+  assert.match(web.prompt, /cycle-<N>\/screenshots\/\n.*cycle-<N>\/recordings\/\nExamples:/);
+});
+
+// An API answering 401 without credentials is the API answering, not a login
+// page standing in front of it: said, and the run goes on, to the platform's
+// API harness.
+test('pipe: an API that refuses a call without credentials is a warning, a web application\'s a refusal', () => {
+  for (const status of ['401', '403']) {
+    const cli = path.join(tempDir(), 'cli');
+    const api = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: status, STUB_IRONBEE_ARGS: cli, APP_HEADERS: '', APP_SECRET_HEADERS: '' });
+    assert.match(api.result.stdout, new RegExp(`WARNING:\\S* https://preview\\.example\\.com answers ${status}\\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them\\.`));
+    assert.doesNotMatch(api.result.stdout, /deployment protection|Check the deployment is reachable: process completed/);
+    assert.match(fs.readFileSync(cli, 'utf8'), /^verify run api --url https:\/\/preview\.example\.com\/? /m);
+
+    const web = protectedDeployment({ VERIFICATION_MODE: 'platform', STUB_STATUS: status });
+    assert.equal(web.result.status, 1, status);
+    assert.match(web.result.stdout, new RegExp(`ERROR:\\S* https://preview\\.example\\.com answers ${status} — it is behind deployment protection\\.`));
+  }
+  assert.match(protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '200' }).result.stdout,
+    /https:\/\/preview\.example\.com answers 200$/m);
+});
+
+// The headers reach the platform's run alone, so each engine is told only what
+// works in it: the local agent has its prompt and nothing else. A check that
+// sent secret headers and was still refused is told so.
+test('pipe: an API\'s credentials advice follows the engine and what the check sent', () => {
+  const platform = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '401', APP_HEADERS: '', APP_SECRET_HEADERS: '' });
+  assert.equal(platform.headers, '');
+  assert.match(platform.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 401\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them\.$/m);
+
+  const carried = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '403' });
+  assert.equal(carried.headers, 'X-Plain: 1\nX-Bypass: s3cret\n');
+  assert.match(carried.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 403 with the headers given\. Check that the credentials in them are valid for this API, or say in VERIFICATION_PROMPT how to obtain them\.$/m);
+  assert.doesNotMatch(carried.result.stdout, /give the platform them in APP_SECRET_HEADERS/);
+
+  // Plain headers carry no credentials: the platform's advice stands.
+  const plain = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '401', APP_SECRET_HEADERS: '' });
+  assert.equal(plain.headers, 'X-Plain: 1\n');
+  assert.match(plain.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 401\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them\.$/m);
+  assert.doesNotMatch(plain.result.stdout, /with the headers given/);
+
+  // The variables name headers, but the local check sends none: the advice
+  // goes by what was sent.
+
+  const local = protectedDeployment({ VERIFICATION_MODE: 'local', ANTHROPIC_API_KEY: 'sk-test', VERIFICATION_TYPE: 'api', STUB_STATUS: '403' });
+  assert.equal(local.headers, '');
+  const advice = local.result.stdout.split('\n').find((line) => line.includes('answers 403'));
+  assert.match(advice, /WARNING:\S* https:\/\/preview\.example\.com answers 403\. If the API needs credentials, say in VERIFICATION_PROMPT how the agent obtains them\.$/);
+  assert.doesNotMatch(advice, /APP_SECRET_HEADERS|APP_HEADERS|platform/);
+  assert.doesNotMatch(local.result.stdout, /deployment protection|Check the deployment is reachable: process completed/);
 });
