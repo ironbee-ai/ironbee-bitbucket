@@ -131,3 +131,19 @@ test('fix prompt: asks for a closing summary, and says what it is for', () => {
   assert.match(prompt, /naming each file you touched/);
   assert.match(prompt, /reads the repository as it was before them/);
 });
+
+// An API run had no browser and took no screenshots: the two lines that said so
+// for a web application say what an API run has. A web run's prompt is as before.
+test('an API run\'s prompt speaks of no browser and no screenshots', () => {
+  const url = 'https://console.ironbee.dev/sessions/sess-1';
+  const api = buildFixPrompt(failedJob({}), { jobUrl: url, verificationType: 'api' });
+  assert.match(api, /^Do not verify anything: there is no application running here\.$/m);
+  assert.ok(api.includes(`The full run, with its requests, responses and traces: ${url}`));
+  assert.doesNotMatch(api, /browser|screenshot/);
+
+  for (const verificationType of ['web', undefined]) {
+    const web = buildFixPrompt(failedJob({}), { jobUrl: url, verificationType });
+    assert.match(web, /^Do not verify anything: there is no browser here and no application running\.$/m);
+    assert.ok(web.includes(`The full run, with screenshots and traces: ${url}`));
+  }
+});

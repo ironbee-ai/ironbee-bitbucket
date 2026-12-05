@@ -82,6 +82,8 @@ variables:
     default: ''
 
   # ── What to verify, and what to do about it ────────────────────────
+  - name: VERIFICATION_TYPE
+    default: 'web'
   - name: VERIFICATION_PROMPT
     default: ''
   - name: VERIFICATION_AUTO

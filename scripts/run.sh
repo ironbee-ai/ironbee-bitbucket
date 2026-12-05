@@ -458,7 +458,7 @@ fi
 
 # Resolve the verification plan
 step_plan() {
-  export INPUT_VERIFICATION_MODE INPUT_IRONBEE_API_KEY INPUT_ANTHROPIC_API_KEY INPUT_CLAUDE_CODE_OAUTH_TOKEN
+  export INPUT_VERIFICATION_MODE INPUT_VERIFICATION_TYPE INPUT_IRONBEE_API_KEY INPUT_ANTHROPIC_API_KEY INPUT_CLAUDE_CODE_OAUTH_TOKEN
   export INPUT_APP_URL INPUT_APP_START_COMMAND INPUT_APP_PORT INPUT_APP_RESTART_COMMAND
   export INPUT_APP_LOGS_COMMAND INPUT_APP_WAIT_SECONDS INPUT_APP_HEADERS INPUT_APP_SECRET_HEADERS
   export INPUT_IRONBEE_PROJECT
@@ -540,6 +540,7 @@ fi
 step_check_deployment() {
   export APP_URL="$INPUT_APP_URL"
   export INPUT_APP_HEADERS INPUT_APP_SECRET_HEADERS
+  export VERIFICATION_TYPE="$PLAN_verification_type"
 
   # The headers the platform run sends go with the check, so a protection
   # they bypass is not refused here. Read by curl through a descriptor, never
@@ -565,17 +566,25 @@ step_check_deployment() {
     STATUS="000"
   fi
 
-  if [ "$STATUS" = "401" ] || [ "$STATUS" = "403" ]; then
+  # An API commonly refuses a call without credentials: that is the API
+  # answering, not a login page standing in front of it.
+  # The headers reach the platform's run alone; the local agent has only
+  # its prompt.
+  if [ "$VERIFICATION_TYPE" = "api" ] && { [ "$STATUS" = "401" ] || [ "$STATUS" = "403" ]; }; then
+    if [ "$PLAN_mode" = platform ]; then
+      annotate_warning "$APP_URL answers $STATUS. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them."
+    else
+      annotate_warning "$APP_URL answers $STATUS. If the API needs credentials, say in VERIFICATION_PROMPT how the agent obtains them."
+    fi
+  elif [ "$STATUS" = "401" ] || [ "$STATUS" = "403" ]; then
     annotate_error "$APP_URL answers $STATUS — it is behind deployment protection."
     annotate_error "The verification would report on the login page rather than on the application."
     annotate_error "Verify the application on this runner instead: set APP_START_COMMAND and APP_PORT, and leave APP_URL empty."
     exit 1
-  fi
-
   # A connection failure is not a refusal. This runner and the IronBee
   # platform dial from different networks, so "unreachable from here" says
   # nothing about whether the run can reach it.
-  if [ "$STATUS" = "000" ]; then
+  elif [ "$STATUS" = "000" ]; then
     annotate_warning "$APP_URL did not answer from this runner. The verification runs from elsewhere and may still reach it."
   elif [ "${STATUS#3}" != "$STATUS" ]; then
     # A sign-in redirect to an identity provider, or http to https: the
@@ -591,7 +600,8 @@ fi
 
 # Restore Playwright browser cache — the step's custom cache restores it
 # before the step's script and saves it after; PLAYWRIGHT_BROWSERS_PATH, set by
-# pipe.sh, points the browser install at it.
+# pipe.sh, points the browser install at it. The cache is the step's own, so
+# the pipe cannot skip it for an API; that run installs nothing into it.
 
 # ── Install IronBee CLI ────────────────────────────────────────────
 
@@ -625,6 +635,7 @@ step_configure_ironbee() {
   export PYTHON_DEVTOOLS_ENABLE="$INPUT_IRONBEE_PYTHON_DEVTOOLS"
   export TERMINAL_DEVTOOLS_ENABLE="$INPUT_IRONBEE_TERMINAL_DEVTOOLS"
   export EXTRA_CONFIG="$INPUT_IRONBEE_EXTRA_CONFIG"
+  export VERIFICATION_TYPE="$PLAN_verification_type"
 
   mkdir -p .ironbee/artifacts
   ARTIFACTS_DIR="$(pwd)/.ironbee/artifacts" node -e '
@@ -710,6 +721,14 @@ step_configure_ironbee() {
       };
       merge(config, parsed);
     }
+    // An API is verified by calling it: the backend DevTools protocol
+    // calls, and no browser. Applied last, so no other setting turns the
+    // browser back on in a run that installs none.
+    if (process.env.VERIFICATION_TYPE === "api") {
+      const block = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {});
+      config.browser = { ...block(config.browser), enable: false };
+      config.backend = { ...block(config.backend), enable: true };
+    }
     fs.writeFileSync(".ironbee/config.json", JSON.stringify(config, null, 2));
   '
 }
@@ -763,11 +782,14 @@ if success && [ "$PLAN_mode" = local ]; then
   run_step install-devtools "Install IronBee DevTools" step_install_devtools
 fi
 
+# A browser only for a web application: an API run's configuration keeps the
+# browser DevTools off whatever else it says, so nothing launches one.
+
 # Install Chromium and system dependencies
 step_install_chromium() {
   npx -y playwright install --with-deps chromium ffmpeg
 }
-if success && [ "$PLAN_mode" = local ]; then
+if success && [ "$PLAN_mode" = local ] && [ "$PLAN_verification_type" != api ]; then
   run_step install-chromium "Install Chromium and system dependencies" step_install_chromium
 fi
 
@@ -776,6 +798,7 @@ fi
 # Build verification prompt
 step_build_prompt() {
   export USER_PROMPT="$INPUT_VERIFICATION_PROMPT"
+  export VERIFICATION_TYPE="$PLAN_verification_type"
 
   ARTIFACTS_DIR="$(pwd)/.ironbee/artifacts"
 
@@ -835,6 +858,13 @@ step_build_prompt() {
     echo "Diff target: ${DIFF_TARGET}" >> "$PROMPT"
   fi
 
+  # The backend DevTools are the ones enabled for an API run.
+  if [ "$VERIFICATION_TYPE" = "api" ]; then
+    echo "" >> "$PROMPT"
+    echo "## What is verified" >> "$PROMPT"
+    echo "The application is an API. Verify it by calling it: make HTTP, GraphQL, gRPC or WebSocket requests to the running service and judge the responses. There is no browser in this run." >> "$PROMPT"
+  fi
+
   # App configuration
   if [ -n "$INPUT_APP_INSTALL_COMMAND" ] || [ -n "$INPUT_APP_BUILD_COMMAND" ] || [ -n "$INPUT_APP_START_COMMAND" ] || [ -n "$INPUT_APP_URL" ]; then
     echo "" >> "$PROMPT"
@@ -865,14 +895,21 @@ step_build_prompt() {
   echo "  - Cycle 1 (fail + fix) = cycle-1/" >> "$PROMPT"
   echo "  - Cycle 2 (re-verify) = cycle-2/" >> "$PROMPT"
   echo "  Do NOT create multiple directories for the same cycle (e.g. cycle-1-fail AND cycle-1-pass)." >> "$PROMPT"
-  echo "Directory structure:" >> "$PROMPT"
-  echo "  ${ARTIFACTS_DIR}/cycle-<N>/screenshots/" >> "$PROMPT"
-  echo "  ${ARTIFACTS_DIR}/cycle-<N>/recordings/" >> "$PROMPT"
-  echo "Examples:" >> "$PROMPT"
-  echo "  cycle-1/screenshots/homepage-before-fix.png" >> "$PROMPT"
-  echo "  cycle-1/recordings/verification.webm" >> "$PROMPT"
-  echo "  cycle-2/screenshots/homepage-after-fix.png" >> "$PROMPT"
-  echo "  cycle-2/recordings/verification.webm" >> "$PROMPT"
+  if [ "$VERIFICATION_TYPE" = "api" ]; then
+    # An API run has no screen to capture: its evidence is the calls.
+    echo "Directory structure:" >> "$PROMPT"
+    echo "  ${ARTIFACTS_DIR}/cycle-<N>/" >> "$PROMPT"
+    echo "Save each request you made and the response it got there, one file per call." >> "$PROMPT"
+  else
+    echo "Directory structure:" >> "$PROMPT"
+    echo "  ${ARTIFACTS_DIR}/cycle-<N>/screenshots/" >> "$PROMPT"
+    echo "  ${ARTIFACTS_DIR}/cycle-<N>/recordings/" >> "$PROMPT"
+    echo "Examples:" >> "$PROMPT"
+    echo "  cycle-1/screenshots/homepage-before-fix.png" >> "$PROMPT"
+    echo "  cycle-1/recordings/verification.webm" >> "$PROMPT"
+    echo "  cycle-2/screenshots/homepage-after-fix.png" >> "$PROMPT"
+    echo "  cycle-2/recordings/verification.webm" >> "$PROMPT"
+  fi
   echo "Use descriptive file names that reflect what is being verified." >> "$PROMPT"
 
   # Append user's custom prompt
@@ -1018,6 +1055,8 @@ step_platform_verify() {
   export USER_PROMPT="$INPUT_VERIFICATION_PROMPT"
   export CLI_ARGS="$PLAN_cli_args"
   export INPUT_APP_SECRET_HEADERS
+  # The CLI's target word, `web` or `api`, checked by the plan.
+  export VERIFICATION_TYPE="$PLAN_verification_type"
 
   mkdir -p .ironbee/artifacts
 
@@ -1057,7 +1096,7 @@ step_platform_verify() {
   fi
 
   set +e
-  ironbee verify run web "${ARGS[@]}" > .ironbee/raw-output.txt
+  ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
   EXIT_CODE=$?
   set -e
 
@@ -1169,7 +1208,7 @@ fi
 # ── Fix what the platform found ────────────────────────────────────
 #
 # A second, fix-only agent. It does not verify: a verdict already exists,
-# produced by a run with a browser and the application in front of it, and
+# produced by a run with the application in front of it, and
 # asking this one to re-derive it from a text summary would get a worse
 # answer at full price. Local mode has no equivalent step — its agent
 # verifies and fixes inside one invocation.
@@ -1197,6 +1236,7 @@ step_platform_fix() {
   export ANTHROPIC_API_KEY="$INPUT_ANTHROPIC_API_KEY"
   export CLAUDE_CODE_OAUTH_TOKEN="$INPUT_CLAUDE_CODE_OAUTH_TOKEN"
   export IRONBEE_PROMPT_NONCE="${BITBUCKET_BUILD_NUMBER}-${BITBUCKET_STEP_RUN_NUMBER}"
+  export VERIFICATION_TYPE="$PLAN_verification_type"
   # Claude Code refuses --dangerously-skip-permissions as root unless told it
   # is in a sandbox, which the pipe's container is.
   if [ "$(id -u)" = "0" ]; then
@@ -1296,6 +1336,7 @@ step_platform_reverify() {
   # run (IRONBEE_API_KEY is already in this step's environment).
   export IRONBEE_COLLECTOR_URL="$PLAN_collector_url"
   export USER_PROMPT="$INPUT_VERIFICATION_PROMPT"
+  export VERIFICATION_TYPE="$PLAN_verification_type"
 
   if [ -n "$API_URL_OVERRIDE" ]; then
     export IRONBEE_API_URL="$API_URL_OVERRIDE"
@@ -1332,7 +1373,7 @@ step_platform_reverify() {
   fi
 
   set +e
-  ironbee verify run web "${ARGS[@]}" > .ironbee/raw-output.txt
+  ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
   EXIT_CODE=$?
   set -e
 

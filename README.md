@@ -20,7 +20,7 @@ The verification itself can run in one of two places. Everything after it — th
 |---|---|---|
 | Where the agent runs | IronBee's infrastructure | inside the pipe, on your step |
 | Model cost | IronBee's | your Anthropic account |
-| Step setup | none — no Chromium, no DevTools install | Chromium, DevTools, MCP, ~2 minutes |
+| Step setup | none — no Chromium, no DevTools install | Chromium (none for an API), DevTools, MCP, ~2 minutes |
 | Needs an Anthropic credential | only to fix what it finds | yes |
 | Evidence | in the IronBee Console | Console **and** the step's artifacts |
 | Private repositories | needs the IronBee app for Bitbucket (the workspace connected on the IronBee Console) | works with any checkout |
@@ -30,6 +30,39 @@ The verification itself can run in one of two places. Everything after it — th
 - the repository is **public** → **platform**. A public repository can be checked out without the IronBee app.
 - the repository is **private** and an Anthropic credential is set → **local**. A private repository needs the IronBee app, and whether it is installed is the one thing the pipe cannot check for free — so it uses the engine it knows can run. **If the app does cover your repository, set `VERIFICATION_MODE: platform`.**
 - the repository is **private** with no Anthropic credential → **platform**, because it is the only engine available. If the app is missing the run fails saying so — set `IRONBEE_BIND_REPOSITORY: 'false'` to verify the application without a checkout instead.
+
+## A web application or an API
+
+`VERIFICATION_TYPE` says what is verified. `web`, the default, is a web
+application, verified in a browser. `api` is an API, verified by calling it:
+HTTP, GraphQL, gRPC and WebSocket requests, and the responses they get. Both
+take the same target, a deployed `APP_URL` or an application started in the
+pipe, and both run in either mode.
+
+```yaml
+- pipe: docker://ghcr.io/ironbee-ai/ironbee-bitbucket:v1
+  variables:
+    IRONBEE_API_KEY: $IRONBEE_API_KEY
+    VERIFICATION_TYPE: api
+    APP_START_COMMAND: 'npm start'
+    APP_PORT: '8080'
+```
+
+- **On the platform** the job runs the platform's API harness in place of the
+  browser one.
+- **In the pipe** the agent verifies an API with the backend DevTools: the
+  pipe turns them on and the browser DevTools off, whatever
+  `IRONBEE_BROWSER_DEVTOOLS`, `IRONBEE_BACKEND_DEVTOOLS` and
+  `IRONBEE_EXTRA_CONFIG` say, and installs no browser, so a step that verifies
+  only an API needs no `playwright` cache. The other DevTools platforms
+  (Node.js, Python, terminal) apply as you set them. The agent saves the
+  requests it made and the responses they got as the run's evidence.
+- **A deployed API that answers 401 or 403** to the pipe's first request is a
+  warning, not a refusal: an API that needs credentials says so, where a web
+  application would be showing a login page. On the platform, give the run the
+  credentials in `APP_SECRET_HEADERS`, or say in `VERIFICATION_PROMPT` how to
+  obtain them. In the pipe the headers do nothing, so say it in
+  `VERIFICATION_PROMPT`.
 
 ## What a run does
 
@@ -84,14 +117,14 @@ Bitbucket names no event, so the pipe reads it from the pipeline: a pull request
 
 | Pipeline | `EVENT_NAME` | Verification Mode | Fix Behavior |
 |----------|--------------|-------------------|-------------|
-| `pull-requests:` | `merge_request` (the default with a pull request) | Diff-based — verifies changed pages | Commits fixes to the PR branch, posts the verification report comment unless the platform publishes the run on the pull request itself |
-| `branches:` | `push` (the default otherwise) | Diff-based — verifies changed pages | Creates a fix PR automatically if issues found |
+| `pull-requests:` | `merge_request` (the default with a pull request) | Diff-based — verifies changed pages (endpoints, for an API) | Commits fixes to the PR branch, posts the verification report comment unless the platform publishes the run on the pull request itself |
+| `branches:` | `push` (the default otherwise) | Diff-based — verifies changed pages (endpoints, for an API) | Creates a fix PR automatically if issues found |
 | `custom:`, run by hand | `manual` | Full — verifies entire application | Creates a fix PR automatically if issues found |
 | `custom:`, on a schedule | `schedule` | Full — verifies entire application | Creates a fix PR automatically if issues found |
 
 ### PR Verification
 
-A `pull-requests:` pipeline runs when a pull request is opened and on every push to it. Reviews the PR diff, verifies affected pages, and posts a verification report comment — unless the platform publishes the run on the pull request itself. Fixes are committed directly to the PR branch.
+A `pull-requests:` pipeline runs when a pull request is opened and on every push to it. Reviews the PR diff, verifies affected pages (or endpoints, for an API), and posts a verification report comment — unless the platform publishes the run on the pull request itself. Fixes are committed directly to the PR branch.
 
 Bitbucket runs it on the source branch **merged with the destination**; the platform reads the pull request's own head through its API, so the merge commit is never reported as the head. A pull request from a **fork** runs no pipeline at all, so nothing here runs for one.
 
@@ -104,7 +137,7 @@ pipelines:
       - step: *verify
 ```
 
-Runs on a push to the branch. Bitbucket names no commit a push started from, so the push is reviewed from where its branch left the repository's main branch — every commit on the branch since then — and, on the main branch itself, against the pushed commit's parent; then it verifies affected pages. If issues are found, creates a new branch with fixes and opens a PR. A push to a long-lived branch other than main (`develop`, `release/*`) is measured from where it left main too, so every push reads all of that branch's unreleased work.
+Runs on a push to the branch. Bitbucket names no commit a push started from, so the push is reviewed from where its branch left the repository's main branch — every commit on the branch since then — and, on the main branch itself, against the pushed commit's parent; then it verifies affected pages (or endpoints, for an API). If issues are found, creates a new branch with fixes and opens a PR. A push to a long-lived branch other than main (`develop`, `release/*`) is measured from where it left main too, so every push reads all of that branch's unreleased work.
 
 ### Scheduled Smoke Test
 
@@ -246,7 +279,7 @@ A pipe cannot read its step's `max-time`, so the number is printed, not checked.
 
 ## Protected deployments
 
-A preview deployment behind SSO or a protection bypass answers 401 or 403 to the verification, and the run would report on the login page. The pipe refuses that case in preflight, by name. The preflight request carries `APP_HEADERS` and `APP_SECRET_HEADERS` as the platform run does, so a protection they bypass passes it; local mode does not use them, so there a 401 or 403 is refused whatever they hold.
+A preview deployment behind SSO or a protection bypass answers 401 or 403 to the verification, and the run would report on the login page. The pipe refuses that case in preflight, by name. The preflight request carries `APP_HEADERS` and `APP_SECRET_HEADERS` as the platform run does, so a protection they bypass passes it; local mode does not use them, so there a 401 or 403 is refused whatever they hold. With `VERIFICATION_TYPE: api` a 401 or 403 is a warning instead: an API answers it to a call without credentials, and there is no login page to report on.
 
 The preflight follows no redirect — curl would repeat the headers to whatever host it names — so an SSO redirect is logged with its 3xx status and not refused, and a login page served with **200** cannot be told apart from an application by a status code either. Neither is caught, and the verdict will describe the login page.
 
@@ -304,7 +337,7 @@ The report includes a link to the IronBee Console for the verification session. 
 
 ### Enable Additional DevTools Platforms
 
-By default only the browser platform runs. Opt into the others when you want IronBee to verify those layers too. They apply to **local mode** — a platform run uses the platforms its harness declares:
+By default only the browser platform runs, and with `VERIFICATION_TYPE: api` only the backend platform, the browser left out. Opt into the others when you want IronBee to verify those layers too. They apply to **local mode** — a platform run uses the platforms its harness declares:
 
 ```yaml
     IRONBEE_BROWSER_DEVTOOLS: 'true'
@@ -350,7 +383,7 @@ For any IronBee CLI setting not exposed as a dedicated variable, pass a JSON obj
 | `IRONBEE_JOB_TIMEOUT_MINUTES` | No | | Run timeout for the verification job. Empty uses the API default |
 | **IronBee — DevTools platforms** (local mode only) | | | |
 | `IRONBEE_BROWSER_DEVTOOLS` | No | `true` | Web UI, DOM, console, a11y, screenshots, recording |
-| `IRONBEE_BACKEND_DEVTOOLS` | No | `false` | HTTP, gRPC, GraphQL, WebSocket, DB, logs |
+| `IRONBEE_BACKEND_DEVTOOLS` | No | `false` | HTTP, gRPC, GraphQL, WebSocket, DB, logs. Always on with `VERIFICATION_TYPE: api`, and the browser always off |
 | `IRONBEE_NODE_DEVTOOLS` | No | `false` | Node.js runtime — tracepoints, exceptions, variables, HTTP capture |
 | `IRONBEE_PYTHON_DEVTOOLS` | No | `false` | Python runtime (debugpy) — tracepoints, exceptions, logs, thread dumps |
 | `IRONBEE_TERMINAL_DEVTOOLS` | No | `false` | CLI, REPL and TUI verification by driving a PTY. **This gives the agent a shell in the pipe** — enable it only where that is the thing being verified |
@@ -366,6 +399,7 @@ For any IronBee CLI setting not exposed as a dedicated variable, pass a JSON obj
 | `CLAUDE_CODE_MAX_TURNS` | No | `100` | Maximum conversation turns for the agent that runs in the pipe |
 | `CLAUDE_CODE_ARGS` | No | | Additional Claude Code CLI arguments |
 | **What to verify, and what to do about it** | | | |
+| `VERIFICATION_TYPE` | No | `web` | `web` verifies a web application in a browser, `api` an API by calling it (HTTP, GraphQL, gRPC, WebSocket). Both modes take either. In the pipe `api` turns the backend DevTools on and the browser off, and installs no browser. See [A web application or an API](#a-web-application-or-an-api) |
 | `VERIFICATION_PROMPT` | No | | Additional instructions for the verification agent. Reaches whichever engine runs |
 | `VERIFICATION_AUTO` | No | `true` | Off means only a manual pipeline verifies anything; a push or a pull request does nothing. It cannot save what runs before the pipe; the pipeline's start conditions do that — see [Turning Automatic Verification Off](#turning-automatic-verification-off) |
 | `VERIFICATION_APPLY_FIX` | No | `true` | Apply fixes for the issues a failing verification reports. Needs an Anthropic credential; without one the run verifies and reports only |
@@ -419,12 +453,12 @@ The pipe writes its outputs to `.ironbee/outputs.env` in the clone, which the st
 
 ### Verification Flow
 
-1. **Setup** — Installs `@ironbee-ai/cli`, `@anthropic-ai/claude-code`, `@ironbee-ai/devtools`, and Playwright Chromium (cached across runs)
+1. **Setup** — Installs `@ironbee-ai/cli`, `@anthropic-ai/claude-code`, `@ironbee-ai/devtools`, and Playwright Chromium (cached across runs; not for an API)
 2. **Configure** — Writes `.ironbee/config.json` with the collector URL, the DevTools platform enable flags, and the MCP `LOG_FILE` paths under `.ironbee/artifacts/` (deep-merging `IRONBEE_EXTRA_CONFIG` on top), then runs `ironbee install --client claude` to set up hooks, skills, rules, and MCP config. The IronBee API key is passed via the `IRONBEE_API_KEY` env var (not written to disk) and inherited by hooks and MCP subprocesses
 3. **Verify** — Claude Code runs `/ironbee-verify` (or `/ironbee-verify full` for manual/scheduled) which:
    - Reviews the code diff (push/PR) or tests the full app (manual/scheduled)
    - Builds and starts the application
-   - Records sessions via the enabled DevTools modes and takes screenshots
+   - Records sessions via the enabled DevTools modes and takes screenshots (for an API, makes the requests and keeps the responses)
    - Tests functionality and checks for errors
    - Submits a verdict (pass/fail)
 4. **Fix** — If verification fails, Claude Code fixes the issues and re-verifies
@@ -449,7 +483,7 @@ A **tunnelled** target is re-verified: the application is restarted with the fix
 
 ### Evidence Collection
 
-Screenshots and recordings are organized by verification cycle:
+Screenshots and recordings are organized by verification cycle (an API run keeps its requests and responses there instead):
 
 ```
 .ironbee/artifacts/
@@ -483,7 +517,7 @@ definitions:
 #   caches: [playwright]
 ```
 
-Browser downloads during `npm install` are skipped (`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true`) and installed separately with system dependencies.
+An API run installs no browser and puts nothing in the cache. Browser downloads during `npm install` are skipped (`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true`) and installed separately with system dependencies.
 
 ## Development
 
