@@ -377,8 +377,37 @@ step_fetch_history() {
     refspec="+refs/heads/${BITBUCKET_PR_DESTINATION_BRANCH}:refs/remotes/origin/${BITBUCKET_PR_DESTINATION_BRANCH}"
   fi
 
-  # Unshallow so git diff / git log always work (even single-commit repos)
-  git fetch --unshallow "$REPOSITORY_URL" '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null || true
+  # Unshallow so git diff / git log always work (even single-commit repos).
+  # File contents are left out where git can leave them: a diff fetches
+  # the ones it reads, and comparing two commits reads none, so a large
+  # repository's whole history is not downloaded first. A git without
+  # the filter takes everything.
+  # Only in a public repository. A later fetch of contents authenticates with
+  # the step's token alone, which the agent, the CLI and the step's own later
+  # lines do not have, and today they read old contents locally.
+  if [ "$REPOSITORY_PRIVATE" = false ]; then
+    # git saves the URL as where left-out contents come from before it asks,
+    # and a filter the server refuses would stay saved for the fetches below
+    # to ask with again: what a failed attempt saved is taken back first.
+    local promisor="remote.${REPOSITORY_URL}" was_promisor was_filter was_format
+    was_promisor="$(git config --get "${promisor}.promisor" || true)"
+    was_filter="$(git config --get "${promisor}.partialclonefilter" || true)"
+    was_format="$(git config --get core.repositoryformatversion || true)"
+    if ! git fetch --unshallow --filter=blob:none "$REPOSITORY_URL" '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null; then
+      if [ -z "$was_promisor" ]; then
+        git config --unset "${promisor}.promisor" || true
+      fi
+      if [ -z "$was_filter" ]; then
+        git config --unset "${promisor}.partialclonefilter" || true
+      fi
+      if [ -n "$was_format" ]; then
+        git config core.repositoryformatversion "$was_format"
+      fi
+      git fetch --unshallow "$REPOSITORY_URL" '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null || true
+    fi
+  else
+    git fetch --unshallow "$REPOSITORY_URL" '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null || true
+  fi
   # A depth makes a complete history shallow again, and a merge base further
   # back than it is then not found: the depth only where the unshallow did
   # not take.
@@ -464,8 +493,10 @@ step_plan() {
     # A base whose tree matches the commit's is a rewrite, not a
     # changeset: the push replaced history without changing content, so
     # measuring from it produces an empty diff and a run with nothing to
-    # review. Asked here because only git can answer it.
-    if git diff --quiet "$BEFORE_SHA" "$COMMIT_SHA" 2>/dev/null; then
+    # review. Asked here because only git can answer it. External diffs
+    # off: with them a newer git reads the changed files to answer, which
+    # the history may have left out.
+    if git diff --quiet --no-ext-diff "$BEFORE_SHA" "$COMMIT_SHA" 2>/dev/null; then
       BASE_EMPTY=true
     fi
   fi
