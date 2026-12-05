@@ -444,7 +444,7 @@ The pipe writes its outputs to `.ironbee/outputs.env` in the clone, which the st
 
 | Variable | Description |
 |----------|-------------|
-| `IRONBEE_VERDICT` | `pass`, `fail`, `not_applicable`, or `unknown`. The step passes on `pass` and on `not_applicable`, which means the run verified nothing: the report says so and why, and in platform mode the step log also carries a notice |
+| `IRONBEE_VERDICT` | `pass`, `fail`, `not_applicable`, or `unknown`. The step passes on `pass`, and on `not_applicable` in a run that applied no fix. `not_applicable` means the run verified nothing: the report says so, and in platform mode the step log also carries a notice. After a fix it fails the step, since the fix went unverified |
 | `IRONBEE_MODE` | Where the verification ran: `platform` or `local` |
 | `IRONBEE_JOB_ID` | Verification job id — platform mode only |
 | `IRONBEE_JOB_URL` | IronBee Console link for the run — platform mode only, once the job has started |
@@ -482,6 +482,8 @@ A new push, a new pipeline or the re-verification after a fix does not pile up r
 One fix round per run, and a re-verification only where it can mean something.
 
 A **tunnelled** target is re-verified: the application is restarted with the fixed code and a second verification runs. A **deployed URL** is not — the deployment still serves the code that was deployed, so a second run would verify the same bytes and report a result unrelated to the fix. There the loop closes when the fix is deployed and the pipeline runs again.
+
+A fix is committed, or opened as a pull request, only when the verification after it passed. One that ends in `fail`, `unknown` or `not_applicable`, or does not run, keeps the fix out, and a `not_applicable` after a fix fails the step: the fix was not verified. On a deployed URL, where no verification can follow the fix, the fix lands as before. The local engine follows the same rule with its own last verdict.
 
 ### Evidence Collection
 

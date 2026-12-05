@@ -85,7 +85,7 @@ test('gate: exit 1 with a not_applicable verdict passes, with the notice', () =>
     { ok: true, message: null, notice: NOT_APPLICABLE_NOTICE },
   );
   assert.match(NOT_APPLICABLE_NOTICE, /^IronBee verified nothing in this run/);
-  assert.match(NOT_APPLICABLE_NOTICE, /The report in the step log says why\.$/);
+  assert.match(NOT_APPLICABLE_NOTICE, /report/);
 });
 
 test('gate: exit 1 with any other verdict, or none, still fails', () => {
@@ -140,4 +140,56 @@ test('step: a not_applicable pass prints the notice and exits 0, a fail the erro
   assert.equal(failed.stdout, `${annotations.format('error', 'verification did not pass (exit 1)')}\n`);
 
   assert.equal(runGate({ PLATFORM_CODE: '0', PLATFORM_VERDICT: 'pass' }).stdout, '');
+});
+
+// ─── not_applicable after a fix ──────────────────────────────────────────────
+//
+// The verification after a fix is what shows the fix works. When it verified
+// nothing the fix is unverified, so the run fails on either engine: a
+// not_applicable passes only in a run that applied no fix.
+
+const { UNVERIFIED_FIX_MESSAGE } = require('../scripts/gate.js');
+
+test('gate: not_applicable after a fix fails, on the platform at any exit', () => {
+  for (const platformExitCode of ['1', '0']) {
+    assert.deepEqual(
+      gateDecision({ mode: 'platform', platformExitCode, platformVerdict: 'not_applicable', fixApplied: 'true' }),
+      { ok: false, message: UNVERIFIED_FIX_MESSAGE },
+      platformExitCode,
+    );
+  }
+  assert.match(UNVERIFIED_FIX_MESSAGE, /the fix is unverified/);
+});
+
+test('gate: not_applicable after a fix fails on the local engine too', () => {
+  assert.deepEqual(gateDecision({ mode: 'local', localVerdict: 'not_applicable', fixApplied: 'true' }), { ok: false, message: UNVERIFIED_FIX_MESSAGE });
+});
+
+test('gate: a first run\'s not_applicable with no fix is green, and a pass after a fix is green', () => {
+  for (const fixApplied of ['false', '', undefined]) {
+    assert.deepEqual(
+      gateDecision({ mode: 'platform', platformExitCode: '1', platformVerdict: 'not_applicable', fixApplied }),
+      { ok: true, message: null, notice: NOT_APPLICABLE_NOTICE },
+      String(fixApplied),
+    );
+    assert.deepEqual(gateDecision({ mode: 'local', localVerdict: 'not_applicable', fixApplied }), { ok: true, message: null });
+  }
+  assert.deepEqual(gateDecision({ mode: 'platform', platformExitCode: '0', platformVerdict: 'pass', fixApplied: 'true' }), { ok: true, message: null });
+  assert.deepEqual(gateDecision({ mode: 'local', localVerdict: 'pass', fixApplied: 'true' }), { ok: true, message: null });
+  assert.equal(gateDecision({ mode: 'platform', platformExitCode: '1', platformVerdict: 'fail', fixApplied: 'true' }).ok, false);
+});
+
+test('gate: the notice points to the report and promises nothing more', () => {
+  assert.equal(
+    NOT_APPLICABLE_NOTICE,
+    'IronBee verified nothing in this run: the verdict is not_applicable, so the job passes. See the report in the step log.',
+  );
+});
+
+test('step: not_applicable after a fix prints the error and exits 1', () => {
+  const failed = runGate({ PLATFORM_CODE: '1', PLATFORM_VERDICT: 'not_applicable', FIX_APPLIED: 'true' });
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, `${annotations.format('error', UNVERIFIED_FIX_MESSAGE)}\n`);
+  const passed = runGate({ PLATFORM_CODE: '1', PLATFORM_VERDICT: 'not_applicable', FIX_APPLIED: 'false' });
+  assert.equal(passed.status, 0);
 });

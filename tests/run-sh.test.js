@@ -527,3 +527,24 @@ test('local run: an API turns the backend DevTools on and the browser off, last 
   assert.equal(overridden.backend.enable, true);
   assert.deepEqual(overridden.backend.additionalVerifyPatterns, ['api/**']);
 });
+
+// ─── The gate knows whether a fix was applied ────────────────────────────────
+
+test('gate: a not_applicable after a fix fails the step, and without one passes', () => {
+  const { UNVERIFIED_FIX_MESSAGE, NOT_APPLICABLE_NOTICE } = require('../scripts/gate.js');
+  const gate = (vars) => runStepFunction('step_gate', vars, tempDir(), {});
+  const platform = { PLAN_mode: 'platform', PLATFORM_VERIFY_exit_code: '1', JOB_verdict: 'not_applicable' };
+
+  const fixed = gate({ ...platform, PLATFORM_FIX_fixed: 'true' });
+  assert.equal(fixed.status, 1);
+  assert.ok(fixed.stdout.includes(UNVERIFIED_FIX_MESSAGE), fixed.stdout);
+
+  const untouched = gate(platform);
+  assert.equal(untouched.status, 0, untouched.stdout + untouched.stderr);
+  assert.ok(untouched.stdout.includes(NOT_APPLICABLE_NOTICE), untouched.stdout);
+
+  const local = gate({ PLAN_mode: 'local', VERDICT_status: 'not_applicable', CLAUDE_VERIFY_fixed: 'true' });
+  assert.equal(local.status, 1);
+  assert.ok(local.stdout.includes(UNVERIFIED_FIX_MESSAGE), local.stdout);
+  assert.equal(gate({ PLAN_mode: 'local', VERDICT_status: 'not_applicable' }).status, 0);
+});

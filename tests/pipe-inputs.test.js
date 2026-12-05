@@ -262,8 +262,9 @@ function stepBody(name) {
 test('run.sh: neither outcome path ships a fix the re-verification rejected', () => {
   for (const id of ['commit-fixes', 'create-fix-pr']) {
     const condition = conditionOf(id);
-    assert.match(condition, /\[ "\$JOB_REVERIFIED_verdict" != fail \]/, id);
-    assert.match(condition, /\[ "\$VERDICT_status" != fail \]/, id);
+    assert.match(condition, /\[ "\$JOB_REVERIFIED_verdict" = pass \]/, id);
+    assert.match(condition, /\[ "\$VERDICT_status" = pass \]/, id);
+    assert.doesNotMatch(condition, /!= fail/, id);
   }
 });
 
@@ -279,7 +280,7 @@ test('run.sh: neither outcome path runs with fixing off', () => {
 // unless a fix step changed files, and then it stages only the paths it touched.
 test('run.sh: neither outcome path stages anything but what the fix touched', () => {
   for (const id of ['commit-fixes', 'create-fix-pr']) {
-    assert.match(conditionOf(id), /\{ \[ "\$PLATFORM_FIX_fixed" = true \] \|\| \[ "\$CLAUDE_VERIFY_fixed" = true \]; \}/, id);
+    assert.match(conditionOf(id), /\{ \{ \[ "\$PLATFORM_FIX_fixed" = true \] && [^\n]+\n\s+\|\| \{ \[ "\$CLAUDE_VERIFY_fixed" = true \] && [^\n]+; \}; \}; then/, id);
   }
   for (const fn of ['step_commit_fixes', 'step_create_fix_pr']) {
     const body = stepBody(fn);
@@ -508,4 +509,40 @@ test('run.sh: every step that reads what was verified takes it from the plan', (
   const config = stepBody('step_configure_ironbee');
   assert.ok(config.indexOf('merge(config, parsed);') < config.indexOf('if (process.env.VERIFICATION_TYPE === "api")'));
   assert.ok(config.indexOf('if (process.env.VERIFICATION_TYPE === "api")') < config.indexOf('fs.writeFileSync(".ironbee/config.json"'));
+});
+
+// ─── A fix is kept only when the verification after it passed ────────────────
+
+/** Whether a step's guard holds in a shell whose variables are `vars`. */
+function conditionHolds(id, vars) {
+  const condition = conditionOf(id).replace(/^\nif /, '').replace(/; then\n\s*$/, '');
+  const assignments = Object.entries(vars).map(([key, value]) => `${key}='${value}'`).join('\n');
+  return require('node:child_process').execFileSync('bash', ['-c', `${assignments}\nif ${condition}; then echo yes; else echo no; fi`], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH },
+  }).trim() === 'yes';
+}
+
+/** A run whose fix round ran on `engine`, with what came after it. */
+function fixedRun(engine, after, extra = {}) {
+  const common = { PLAN_mode: engine, PLAN_can_fix: 'true', IS_FORK: 'false' };
+  return engine === 'platform'
+    ? { ...common, PLATFORM_FIX_fixed: 'true', PLAN_needs_app: 'true', JOB_REVERIFIED_verdict: after, ...extra }
+    : { ...common, CLAUDE_VERIFY_fixed: 'true', VERDICT_status: after, ...extra };
+}
+
+test('outcome: a fix lands only when the verification after it passed, on either engine', () => {
+  for (const [id, event] of [['commit-fixes', 'merge_request'], ['create-fix-pr', 'push']]) {
+    for (const engine of ['platform', 'local']) {
+      assert.equal(conditionHolds(id, { ...fixedRun(engine, 'pass'), EVENT_NAME: event }), true, `${id} ${engine} pass`);
+      for (const after of ['not_applicable', 'fail', 'unknown', '']) {
+        assert.equal(conditionHolds(id, { ...fixedRun(engine, after), EVENT_NAME: event }), false, `${id} ${engine} ${after || 'none'}`);
+      }
+    }
+    // A deployed URL cannot be verified again after the fix: its fix lands as
+    // it always did, and the gate reads the first verdict.
+    assert.equal(conditionHolds(id, { ...fixedRun('platform', '', { PLAN_needs_app: 'false' }), EVENT_NAME: event }), true, `${id} deployed URL`);
+    // No fix, nothing to land.
+    assert.equal(conditionHolds(id, { ...fixedRun('platform', 'pass', { PLATFORM_FIX_fixed: 'false' }), EVENT_NAME: event }), false, `${id} no fix`);
+  }
 });

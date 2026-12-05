@@ -1615,12 +1615,13 @@ fi
 # The push goes to REPOSITORY_URL, and the token reaches git through the
 # credential helper pipe.sh set, never the command line.
 #
-# A fix the re-verification rejected is not pushed, the same rule the fix PR
-# follows and for a stronger reason: this branch belongs to whoever opened
-# the pull request, and putting an unverified commit on it is more intrusive
-# than opening a pull request they can ignore. Only `fail` blocks — an empty
-# verdict means no re-verification ran and `unknown` means one ran without
-# concluding, and neither is evidence against the fix.
+# A fix is pushed only when the verification after it passed, the same rule
+# the fix PR follows and for a stronger reason: this branch belongs to
+# whoever opened the pull request, and putting an unverified commit on it is
+# more intrusive than opening a pull request they can ignore. A `fail`,
+# `unknown` or `not_applicable` after the fix, or none at all, keeps it off.
+# A deployed URL is the exception: it serves what was deployed, so no
+# verification after the fix can run there, and its fix lands unverified.
 #
 # With fixing off nothing is committed: a file the run changed then — a
 # build's output, an agent that strayed from its prompt — is not a fix.
@@ -1673,25 +1674,20 @@ step_commit_fixes() {
 }
 if [ -n "$PLAN_mode" ] \
   && [ "$PLAN_can_fix" = true ] \
-  && { [ "$PLATFORM_FIX_fixed" = true ] || [ "$CLAUDE_VERIFY_fixed" = true ]; } \
   && [ "$EVENT_NAME" = merge_request ] \
   && [ "$IS_FORK" != true ] \
-  && [ "$JOB_REVERIFIED_verdict" != fail ] \
-  && [ "$VERDICT_status" != fail ]; then
+  && { { [ "$PLATFORM_FIX_fixed" = true ] && { [ "$PLAN_needs_app" != true ] || [ "$JOB_REVERIFIED_verdict" = pass ]; }; } \
+    || { [ "$CLAUDE_VERIFY_fixed" = true ] && [ "$VERDICT_status" = pass ]; }; }; then
   run_step commit-fixes "Commit the fixes to the pull request branch" step_commit_fixes
 fi
 
 # ── Fix PR for non-PR events ──────────────────────────────────────
-# A fix the re-verification rejected opens nothing. The PR's whole claim is
-# that it repairs what the run reported, and the one piece of evidence about
-# that says otherwise — so opening it would put a claim in front of a
-# reviewer that the run itself already contradicted.
-#
-# Only `fail` blocks. An empty verdict means no re-verification ran (a
-# deployed URL serves what was deployed, so a second run there would verify
-# the same bytes), and `unknown` means one ran without reaching a verdict —
-# neither is evidence against the fix, and discarding it on either would
-# throw away good work over a missing signal.
+# A fix PR opens only when the verification after the fix passed. The PR's
+# whole claim is that it repairs what the run reported, and a `fail`,
+# `unknown` or `not_applicable` after it, or none at all, does not back that
+# claim. A deployed URL is the exception: it serves what was deployed, so no
+# verification after the fix can run there, and its PR is the way the fix
+# reaches a deployment to be verified.
 #
 # With fixing off nothing is opened, for the reason the push above gives.
 
@@ -1766,10 +1762,9 @@ step_create_fix_pr() {
 }
 if [ -n "$PLAN_mode" ] \
   && [ "$PLAN_can_fix" = true ] \
-  && { [ "$PLATFORM_FIX_fixed" = true ] || [ "$CLAUDE_VERIFY_fixed" = true ]; } \
   && [ "$EVENT_NAME" != merge_request ] \
-  && [ "$JOB_REVERIFIED_verdict" != fail ] \
-  && [ "$VERDICT_status" != fail ]; then
+  && { { [ "$PLATFORM_FIX_fixed" = true ] && { [ "$PLAN_needs_app" != true ] || [ "$JOB_REVERIFIED_verdict" = pass ]; }; } \
+    || { [ "$CLAUDE_VERIFY_fixed" = true ] && [ "$VERDICT_status" = pass ]; }; }; then
   run_step create-fix-pr "Create fix PR" step_create_fix_pr
 fi
 
@@ -1840,6 +1835,11 @@ step_gate() {
   export PLATFORM_CODE="${PLATFORM_REVERIFY_exit_code:-$PLATFORM_VERIFY_exit_code}"
   export PLATFORM_VERDICT="${JOB_REVERIFIED_verdict:-$JOB_verdict}"
   export LOCAL_VERDICT="$VERDICT_status"
+  # A not_applicable after a fix leaves the fix unverified, so it fails.
+  export FIX_APPLIED=false
+  if [ "$PLATFORM_FIX_fixed" = true ] || [ "$CLAUDE_VERIFY_fixed" = true ]; then
+    FIX_APPLIED=true
+  fi
 
   node "$IRONBEE_BITBUCKET_HOME/scripts/gate.js"
 }
