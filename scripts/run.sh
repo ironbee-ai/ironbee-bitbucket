@@ -150,6 +150,16 @@ bitbucket_push_base() {
   fi
 }
 
+# Whether a commit is in this clone, asked without fetching it. A history
+# without file contents fetches what it misses from the URL it came from, and
+# a server hands back a commit no branch reaches any more, a force-pushed-away
+# tip among them. That URL is pointed nowhere for this one command: switching
+# its promisor setting off does not stop the fetch, and not every git knows
+# GIT_NO_LAZY_FETCH.
+commit_in_clone() {
+  git -c "remote.${REPOSITORY_URL}.url=file:///dev/null" cat-file -e "${1}^{commit}" 2>/dev/null
+}
+
 # A step's page, whose Artifacts tab holds what the step's `artifacts:` kept.
 # The step's uuid carries braces, which a URL path escapes.
 bitbucket_step_url() {
@@ -388,12 +398,15 @@ step_fetch_history() {
   if [ "$REPOSITORY_PRIVATE" = false ]; then
     # git saves the URL as where left-out contents come from before it asks,
     # and a filter the server refuses would stay saved for the fetches below
-    # to ask with again: what a failed attempt saved is taken back first.
+    # to ask with again: what a failed attempt saved is taken back first. A
+    # history that arrived before something else failed, one ref say, stands
+    # with its settings: without them its left-out contents cannot be read.
     local promisor="remote.${REPOSITORY_URL}" was_promisor was_filter was_format
     was_promisor="$(git config --get "${promisor}.promisor" || true)"
     was_filter="$(git config --get "${promisor}.partialclonefilter" || true)"
     was_format="$(git config --get core.repositoryformatversion || true)"
-    if ! git fetch --unshallow --filter=blob:none "$REPOSITORY_URL" '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null; then
+    if ! git fetch --unshallow --filter=blob:none "$REPOSITORY_URL" '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null \
+      && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
       if [ -z "$was_promisor" ]; then
         git config --unset "${promisor}.promisor" || true
       fi
@@ -488,7 +501,7 @@ step_plan() {
   # question is answered here, where git can answer it.
   BASE_USABLE=false
   BASE_EMPTY=false
-  if [ -n "$BEFORE_SHA" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+  if [ -n "$BEFORE_SHA" ] && commit_in_clone "$BEFORE_SHA"; then
     BASE_USABLE=true
     # A base whose tree matches the commit's is a rewrite, not a
     # changeset: the push replaced history without changing content, so
@@ -510,7 +523,7 @@ step_plan() {
   # run fetches both SHAs itself — and a parent always does when its child
   # does.
   PARENT_SHA=""
-  if [ -n "$COMMIT_SHA" ] && git cat-file -e "${COMMIT_SHA}^{commit}" 2>/dev/null; then
+  if [ -n "$COMMIT_SHA" ] && commit_in_clone "$COMMIT_SHA"; then
     PARENT_SHA="$(git cat-file commit "$COMMIT_SHA" | awk '/^parent /{print $2; exit}')"
   fi
   export PARENT_SHA
@@ -783,7 +796,7 @@ step_build_prompt() {
     # The push's own base, the one the platform binding measures from: the
     # last commit alone would leave the rest of a multi-commit push unread.
     # Bitbucket names no base for a push, so on this host it is the parent.
-    if [ -n "$PLAN_diff_base" ] && git cat-file -e "${PLAN_diff_base}^{commit}" 2>/dev/null; then
+    if [ -n "$PLAN_diff_base" ] && commit_in_clone "$PLAN_diff_base"; then
       DIFF_TARGET="$PLAN_diff_base"
     elif git rev-parse HEAD~1 >/dev/null 2>&1; then
       DIFF_TARGET="HEAD~1"

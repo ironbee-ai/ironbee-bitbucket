@@ -317,6 +317,50 @@ test('context: a push\'s base is the merge base with its destination branch', ()
   assert.equal(bash(`cd "${dir}"; bitbucket_push_base "" main`).trim(), '');
 });
 
+// In a history without file contents a missing commit is fetched from the URL
+// the history came from, and a server hands back a tip a force-push left
+// behind. The check that the base is here must say it is not, and fetch
+// nothing.
+test('context: the check that a commit is in the clone fetches nothing', () => {
+  const root = tempDir();
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' }).trim();
+  const upstream = path.join(root, 'up');
+  fs.mkdirSync(upstream);
+  git(upstream, 'init', '-q', '-b', 'main');
+  for (const name of ['a', 'b']) {
+    fs.writeFileSync(path.join(upstream, 'app.txt'), `${name}\n`);
+    git(upstream, 'add', 'app.txt');
+    git(upstream, 'commit', '-q', '-m', name);
+  }
+  git(upstream, 'checkout', '-q', '-b', 'topic');
+  fs.writeFileSync(path.join(upstream, 'app.txt'), 'amended away\n');
+  git(upstream, 'commit', '-q', '-am', 'amended away');
+  const gone = git(upstream, 'rev-parse', 'HEAD');
+  const bare = path.join(root, 'shop.git');
+  git(root, 'clone', '-q', '--bare', upstream, bare);
+  git(bare, 'config', 'uploadpack.allowFilter', 'true');
+  git(bare, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  git(upstream, 'push', '-q', '-f', bare, 'main:topic');
+  assert.equal(git(bare, 'cat-file', '-t', gone), 'commit');
+
+  const url = 'https://bitbucket.org/ironbee/shop.git';
+  const env = { HOME: path.join(root, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
+  fs.mkdirSync(env.HOME);
+  execFileSync('git', ['config', '--global', `url.file://${bare}.insteadOf`, url], { env: { ...process.env, ...env } });
+  const dir = path.join(root, 'build');
+  execFileSync('git', ['clone', '-q', '--depth', '1', `file://${bare}`, dir], { env: { ...process.env, ...env } });
+  execFileSync('git', ['fetch', '-q', '--unshallow', '--filter=blob:none', url, '+refs/heads/*:refs/remotes/origin/*'], { cwd: dir, env: { ...process.env, ...env } });
+  const packs = () => fs.readdirSync(path.join(dir, '.git', 'objects', 'pack')).sort().join(' ');
+  const before = packs();
+
+  const check = (sha) => bash(`cd "${dir}"; REPOSITORY_URL=${url}; if commit_in_clone ${sha}; then echo yes; else echo no; fi`, env).trim();
+  assert.equal(check(gone), 'no');
+  assert.equal(packs(), before);
+  assert.equal(check(git(dir, 'rev-parse', 'HEAD')), 'yes');
+  // What the check did not do: a plain one fetches the tip back.
+  assert.equal(spawnSync('git', ['cat-file', '-e', `${gone}^{commit}`], { cwd: dir, env: { ...process.env, ...env } }).status, 0);
+});
+
 // The step's uuid carries braces, which the link escapes.
 test('context: the artifacts link is the step\'s page', () => {
   assert.equal(

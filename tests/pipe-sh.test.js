@@ -340,6 +340,24 @@ test('pipe: a refused filter leaves no setting behind, and the whole history sti
   assert.doesNotMatch(git('rev-list', '--objects', '--missing=print', '--all'), /^\?/m);
 });
 
+// A filtered fetch can bring the whole history and still fail on one ref, a
+// branch whose name clashes with a stale one here. The history stands with its
+// settings: without them its left-out contents could not be read, and the
+// plain fetch cannot mend a history that is already complete.
+test('pipe: a filtered history that arrived stands when one ref fails', () => {
+  const { home, clone } = upstreamWithContents();
+  const dir = clone('feature');
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/main/old', 'HEAD'], { cwd: dir });
+  const result = runPipe(dir, { VERIFICATION_AUTO: 'false', BITBUCKET_REPO_IS_PRIVATE: 'false', BITBUCKET_BRANCH: 'feature' }, home);
+
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: baseEnv(home) }).trim();
+  assert.equal(git('rev-parse', '--is-shallow-repository'), 'false');
+  assert.match(git('rev-list', '--objects', '--missing=print', 'HEAD'), /^\?[0-9a-f]{40,64}$/m);
+  assert.equal(git('config', 'remote.https://bitbucket.org/ironbee/shop.git.promisor'), 'true');
+  assert.match(git('diff', 'HEAD~2', 'HEAD'), /^-fork point$/m);
+});
+
 // In a private repository only the pipe's own calls carry the token a fetch of
 // left-out contents needs, and the agent, the CLI and the step's later lines
 // read old contents locally: the history comes whole, as before. A repository

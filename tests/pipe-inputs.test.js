@@ -321,7 +321,7 @@ test('run.sh: a push binds to the merge base with its destination branch', () =>
   assert.ok(plan.includes('DESTINATION="${BITBUCKET_PR_DESTINATION_BRANCH:-$FETCH_HISTORY_main_branch}"'));
   const base = plan.indexOf('BEFORE_SHA="$(bitbucket_push_base "$COMMIT_SHA" "$DESTINATION")"');
   assert.notEqual(base, -1);
-  assert.ok(base < plan.indexOf('git cat-file -e "${BEFORE_SHA}^{commit}"'));
+  assert.ok(base < plan.indexOf('commit_in_clone "$BEFORE_SHA"'));
   assert.match(stepBody('step_fetch_history'), /git ls-remote --symref "\$REPOSITORY_URL" HEAD/);
   assert.match(stepBody('step_fetch_history'), /echo "main_branch=\$\{MAIN_BRANCH\}" >> "\$IRONBEE_OUTPUT"/);
   // The depth only on a clone the unshallow left shallow: on a complete one it
@@ -330,6 +330,16 @@ test('run.sh: a push binds to the merge base with its destination branch', () =>
     stepBody('step_fetch_history'),
     /if \[ "\$\(git rev-parse --is-shallow-repository 2>\/dev\/null\)" = true \]; then\n\s+git fetch "\$REPOSITORY_URL" "\$refspec" --depth=50 2>\/dev\/null \|\| true\n\s+else\n\s+git fetch "\$REPOSITORY_URL" "\$refspec" 2>\/dev\/null \|\| true\n\s+fi/,
   );
+});
+
+// In a history without file contents a check that a commit is here would
+// fetch a missing one, and a server hands back a force-pushed-away tip: every
+// such check goes through the helper that cannot fetch.
+test('run.sh: every check that a commit is in the clone fetches nothing', () => {
+  const checks = RUN_SH.split('\n').filter((line) => !line.trim().startsWith('#') && /\bcat-file -e\b/.test(line));
+  assert.equal(checks.length, 1, checks.join('\n'));
+  assert.match(checks[0], /^\s+git -c "remote\.\$\{REPOSITORY_URL\}\.url=file:\/\/\/dev\/null" cat-file -e "\$\{1\}\^\{commit\}"/);
+  assert.ok((RUN_SH.match(/\bcommit_in_clone "\$/g) || []).length >= 3);
 });
 
 // From an emptied index, so what the agent staged itself stays out; and the
