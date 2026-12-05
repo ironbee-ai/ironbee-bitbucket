@@ -556,7 +556,9 @@ step_check_deployment() {
   # Redirects are never followed, with headers or without: curl repeats
   # custom headers to every host it is redirected to, and these carry
   # secrets. The target is named instead, below.
-  ANSWER=$(curl -o /dev/null -s -w '%{http_code} %{redirect_url}' --max-time 15 -H @<("${HEADER_LINES[@]}") "$APP_URL" || true)
+  # Read into this shell once, so the advice below goes by what was sent.
+  HEADERS="$("${HEADER_LINES[@]}" || true)"
+  ANSWER=$(curl -o /dev/null -s -w '%{http_code} %{redirect_url}' --max-time 15 -H @<([ -z "$HEADERS" ] || printf '%s\n' "$HEADERS") "$APP_URL" || true)
   STATUS="${ANSWER%% *}"
   REDIRECT=""
   if [ "$STATUS" != "$ANSWER" ]; then
@@ -569,9 +571,11 @@ step_check_deployment() {
   # An API commonly refuses a call without credentials: that is the API
   # answering, not a login page standing in front of it.
   # The headers reach the platform's run alone; the local agent has only
-  # its prompt.
+  # its prompt. Refused with headers, the API wants other credentials in them.
   if [ "$VERIFICATION_TYPE" = "api" ] && { [ "$STATUS" = "401" ] || [ "$STATUS" = "403" ]; }; then
-    if [ "$PLAN_mode" = platform ]; then
+    if [ -n "$HEADERS" ]; then
+      annotate_warning "$APP_URL answers $STATUS with the headers given. Check that the credentials in them are valid for this API, or say in VERIFICATION_PROMPT how to obtain them."
+    elif [ "$PLAN_mode" = platform ]; then
       annotate_warning "$APP_URL answers $STATUS. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them."
     else
       annotate_warning "$APP_URL answers $STATUS. If the API needs credentials, say in VERIFICATION_PROMPT how the agent obtains them."

@@ -62,7 +62,8 @@ pipe, and both run in either mode.
   application would be showing a login page. On the platform, give the run the
   credentials in `APP_SECRET_HEADERS`, or say in `VERIFICATION_PROMPT` how to
   obtain them. In the pipe the headers do nothing, so say it in
-  `VERIFICATION_PROMPT`.
+  `VERIFICATION_PROMPT`. A request that carried headers and was still refused
+  is told to check that the credentials in them are valid for this API.
 
 ## What a run does
 

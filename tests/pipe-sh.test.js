@@ -774,7 +774,7 @@ test('pipe: a local API run installs no browser, and its prompt says it is verif
 test('pipe: an API that refuses a call without credentials is a warning, a web application\'s a refusal', () => {
   for (const status of ['401', '403']) {
     const cli = path.join(tempDir(), 'cli');
-    const api = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: status, STUB_IRONBEE_ARGS: cli });
+    const api = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: status, STUB_IRONBEE_ARGS: cli, APP_HEADERS: '', APP_SECRET_HEADERS: '' });
     assert.match(api.result.stdout, new RegExp(`WARNING:\\S* https://preview\\.example\\.com answers ${status}\\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them\\.`));
     assert.doesNotMatch(api.result.stdout, /deployment protection|Check the deployment is reachable: process completed/);
     assert.match(fs.readFileSync(cli, 'utf8'), /^verify run api --url https:\/\/preview\.example\.com\/? /m);
@@ -788,12 +788,23 @@ test('pipe: an API that refuses a call without credentials is a warning, a web a
 });
 
 // The headers reach the platform's run alone, so each engine is told only what
-// works in it: the local agent has its prompt and nothing else.
-test('pipe: an API\'s credentials advice follows the engine', () => {
-  const platform = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '401' });
+// works in it: the local agent has its prompt and nothing else. A check that
+// sent headers and was still refused is told so, whatever the engine.
+test('pipe: an API\'s credentials advice follows the engine and what the check sent', () => {
+  const platform = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '401', APP_HEADERS: '', APP_SECRET_HEADERS: '' });
+  assert.equal(platform.headers, '');
   assert.match(platform.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 401\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them\.$/m);
 
+  const carried = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '403' });
+  assert.equal(carried.headers, 'X-Plain: 1\nX-Bypass: s3cret\n');
+  assert.match(carried.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 403 with the headers given\. Check that the credentials in them are valid for this API, or say in VERIFICATION_PROMPT how to obtain them\.$/m);
+  assert.doesNotMatch(carried.result.stdout, /give the platform them in APP_SECRET_HEADERS/);
+
+  // The variables name headers, but the local check sends none: the advice
+  // goes by what was sent.
+
   const local = protectedDeployment({ VERIFICATION_MODE: 'local', ANTHROPIC_API_KEY: 'sk-test', VERIFICATION_TYPE: 'api', STUB_STATUS: '403' });
+  assert.equal(local.headers, '');
   const advice = local.result.stdout.split('\n').find((line) => line.includes('answers 403'));
   assert.match(advice, /WARNING:\S* https:\/\/preview\.example\.com answers 403\. If the API needs credentials, say in VERIFICATION_PROMPT how the agent obtains them\.$/);
   assert.doesNotMatch(advice, /APP_SECRET_HEADERS|APP_HEADERS|platform/);
