@@ -546,9 +546,13 @@ step_check_deployment() {
   # they bypass is not refused here. Read by curl through a descriptor, never
   # a command line or a file: the secret ones are the caller's. A local run's
   # agent sends none, and neither does its check.
-  HEADER_LINES=(true)
+  # The plain and the secret ones read apart, into this shell, so the advice
+  # below goes by what was sent.
+  PLAIN_HEADERS=""
+  SECRET_HEADERS=""
   if [ "$PLAN_mode" = platform ]; then
-    HEADER_LINES=(node "$IRONBEE_BITBUCKET_HOME/scripts/resolve-plan.js" --header-lines)
+    PLAIN_HEADERS="$(INPUT_APP_SECRET_HEADERS='' node "$IRONBEE_BITBUCKET_HOME/scripts/resolve-plan.js" --header-lines || true)"
+    SECRET_HEADERS="$(INPUT_APP_HEADERS='' node "$IRONBEE_BITBUCKET_HOME/scripts/resolve-plan.js" --header-lines || true)"
   fi
 
   # curl prints 000 itself when the connection fails, so nothing is appended to
@@ -556,9 +560,9 @@ step_check_deployment() {
   # Redirects are never followed, with headers or without: curl repeats
   # custom headers to every host it is redirected to, and these carry
   # secrets. The target is named instead, below.
-  # Read into this shell once, so the advice below goes by what was sent.
-  HEADERS="$("${HEADER_LINES[@]}" || true)"
-  ANSWER=$(curl -o /dev/null -s -w '%{http_code} %{redirect_url}' --max-time 15 -H @<([ -z "$HEADERS" ] || printf '%s\n' "$HEADERS") "$APP_URL" || true)
+  ANSWER=$(curl -o /dev/null -s -w '%{http_code} %{redirect_url}' --max-time 15 \
+    -H @<(for lines in "$PLAIN_HEADERS" "$SECRET_HEADERS"; do [ -z "$lines" ] || printf '%s\n' "$lines"; done) \
+    "$APP_URL" || true)
   STATUS="${ANSWER%% *}"
   REDIRECT=""
   if [ "$STATUS" != "$ANSWER" ]; then
@@ -571,9 +575,10 @@ step_check_deployment() {
   # An API commonly refuses a call without credentials: that is the API
   # answering, not a login page standing in front of it.
   # The headers reach the platform's run alone; the local agent has only
-  # its prompt. Refused with headers, the API wants other credentials in them.
+  # its prompt. Refused with secret headers, which is where credentials go,
+  # the API wants other credentials in them.
   if [ "$VERIFICATION_TYPE" = "api" ] && { [ "$STATUS" = "401" ] || [ "$STATUS" = "403" ]; }; then
-    if [ -n "$HEADERS" ]; then
+    if [ -n "$SECRET_HEADERS" ]; then
       annotate_warning "$APP_URL answers $STATUS with the headers given. Check that the credentials in them are valid for this API, or say in VERIFICATION_PROMPT how to obtain them."
     elif [ "$PLAN_mode" = platform ]; then
       annotate_warning "$APP_URL answers $STATUS. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them."
