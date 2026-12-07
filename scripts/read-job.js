@@ -69,7 +69,15 @@ function jobUrlOf(job, consoleHost) {
   if (attempt === '' || host === '') {
     return '';
   }
-  return `https://${host}/sessions/${encodeURIComponent(attempt)}`;
+  return `https://${host}/sessions/${encodePathSegment(attempt)}`;
+}
+
+/**
+ * A path segment for a link that also sits inside a Markdown link: `encodeURIComponent` leaves `! ' ( ) *`,
+ * and a `)` would end the link early.
+ */
+function encodePathSegment(value) {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
 /**
