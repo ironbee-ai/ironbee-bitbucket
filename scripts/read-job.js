@@ -50,16 +50,16 @@ function publicUrlOf(job) {
 }
 
 /**
- * The link for the run, or nothing.
- *
- * The job's public page when it has one, so a reader without a console
- * account can open it; otherwise the console session.
+ * The job's link, or nothing: its public page when the project shares its
+ * verifications, so a reader without a console account can open it, else its
+ * console session. The one way the link is built, for the outputs and the report.
  *
  * `attempt` is the run's session id and exists from the first claim, so a job
- * that failed while queued has an id and no link. Rendering the id alone there
- * is the honest answer; a link to a session that was never created is not.
+ * that failed while queued has no session link. Rendering the id alone there
+ * is the honest answer; a link to a session that was never created is not. A
+ * public page is the exception: a job that has one gets it with no attempt.
  */
-function consoleUrl(job, consoleHost) {
+function jobUrlOf(job, consoleHost) {
   const publicUrl = publicUrlOf(job);
   if (publicUrl !== '') {
     return publicUrl;
@@ -120,7 +120,7 @@ function summarize(raw, consoleHost) {
     return {
       verdict: verdictOf(outcome.job),
       jobId: typeof outcome.job.id === 'string' ? outcome.job.id : '',
-      jobUrl: consoleUrl(outcome.job, consoleHost),
+      jobUrl: jobUrlOf(outcome.job, consoleHost),
       failureCode: '',
       failureMessage: '',
       platformPublishes: platformPublishes(outcome.job),
@@ -192,7 +192,7 @@ function main() {
   }
 }
 
-module.exports = { summarize, verdictOf, consoleUrl, publicUrlOf, parseOutput, platformPublishes, writeOutputs };
+module.exports = { summarize, verdictOf, jobUrlOf, parseOutput, platformPublishes, writeOutputs };
 
 if (require.main === module) {
   main();

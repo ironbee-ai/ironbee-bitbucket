@@ -194,6 +194,14 @@ test('a public page of any other shape is not linked, and the session is', () =>
   }
 });
 
+// The one way the link is built: an attempt's space and slash are encoded, so
+// the Markdown link holds.
+test('a session link encodes the attempt, as the outputs do', () => {
+  const report = buildPlatformReport(job({ result: { status: 'pass' }, attempt: ' a b/c ' }), OPTIONS);
+
+  assert.ok(report.includes('🔗 **[View the verification](https://console.ironbee.dev/sessions/a%20b%2Fc)**'));
+});
+
 test('a well-formed public page with an encoded id is linked', () => {
   const encoded = 'https://console.ironbee.ai/share/verifications/schedule%3Aabc%3A2026';
   const report = buildPlatformReport(job({ result: { status: 'pass' }, publicUrl: encoded }), OPTIONS);
@@ -268,7 +276,8 @@ test('both sessions are linked when a fix round ran', () => {
   });
 
   assert.match(report, /\(https:\/\/console\.example\/sessions\/second\)/);
-  assert.match(report, /the verification before the fix.*sessions\/first/);
+  assert.match(report, /↳ \[the verification before the fix\]\(https:\/\/console\.example\/sessions\/first\)/);
+  assert.equal(report.includes('[session]'), false);
 });
 
 test('a run with no fix round links one session and says nothing more', () => {

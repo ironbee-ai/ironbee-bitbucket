@@ -19,7 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { publicUrlOf } = require('./read-job');
+const { jobUrlOf } = require('./read-job');
 
 // Shared by both report shapes, so a reader sees one product. Plain Markdown:
 // Bitbucket shows raw HTML as text, and an image takes no size.
@@ -152,7 +152,6 @@ function readJobFile(jobPath) {
 // that could not be created has no job at all, and its report is the failure.
 function buildPlatformReport(job, options) {
   const opts = options || {};
-  const host = consoleHost(opts.consoleUrl);
   const result = (job && job.result) || null;
   const status = result && result.status ? result.status : 'unknown';
   const lines = [];
@@ -160,8 +159,8 @@ function buildPlatformReport(job, options) {
   lines.push(HEADER);
   lines.push('');
 
-  // The job's public page when the project shares its verifications, read as read-job.js reads it.
-  const link = opts.jobUrl || publicUrlOf(job) || (host && job && job.attempt ? `https://${host}/sessions/${job.attempt}` : '');
+  // Built as read-job.js builds the job's link: the public page when shared, else the session.
+  const link = opts.jobUrl || jobUrlOf(job, opts.consoleUrl);
   if (link) {
     lines.push(`🔗 **[View the verification](${link})**`);
     // A fix round runs a second verification, and the badge above belongs to
@@ -170,7 +169,7 @@ function buildPlatformReport(job, options) {
     // checks, the screenshots, the traces. The one linked above shows an
     // application that works.
     if (opts.earlierJobUrl && opts.earlierJobUrl !== link) {
-      lines.push(`↳ the verification before the fix: [session](${opts.earlierJobUrl})`);
+      lines.push(`↳ [the verification before the fix](${opts.earlierJobUrl})`);
     }
     lines.push('');
   }
