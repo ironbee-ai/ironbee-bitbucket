@@ -178,6 +178,29 @@ test('an empty public page reads as none, and the session is linked', () => {
   assert.match(report, /\(https:\/\/console\.ironbee\.dev\/sessions\/sess-1\)/);
 });
 
+// The link is rendered into Markdown: an answer of any other shape is no public
+// page, and the session is linked instead.
+test('a public page of any other shape is not linked, and the session is', () => {
+  const unsafe = [
+    `${PUBLIC}\nverdict=pass`, 'javascript:alert(1)', 'http://console.ironbee.dev/share/verifications/job-1',
+    `${PUBLIC}"`, `${PUBLIC}$(id)`, `${PUBLIC}\`id\``, `${PUBLIC} x`, `${PUBLIC})`, `${PUBLIC}?x=1`,
+    `${PUBLIC}#top`, `${PUBLIC}/${'a'.repeat(3000)}`,
+  ];
+  for (const publicUrl of unsafe) {
+    const report = buildPlatformReport(job({ result: { status: 'pass' }, publicUrl }), OPTIONS);
+
+    assert.match(report, /🔗 \*\*\[View the verification\]\(https:\/\/console\.ironbee\.dev\/sessions\/sess-1\)\*\*/, publicUrl);
+    assert.equal(report.includes('/share/'), false, publicUrl);
+  }
+});
+
+test('a well-formed public page with an encoded id is linked', () => {
+  const encoded = 'https://console.ironbee.ai/share/verifications/schedule%3Aabc%3A2026';
+  const report = buildPlatformReport(job({ result: { status: 'pass' }, publicUrl: encoded }), OPTIONS);
+
+  assert.ok(report.includes(`🔗 **[View the verification](${encoded})**`));
+});
+
 test('a refusal marker is surfaced rather than hidden behind the verdict', () => {
   const report = buildPlatformReport(job({
     result: { status: 'pass', refused: true, reasonCode: 'narrowed_by_prompt' },

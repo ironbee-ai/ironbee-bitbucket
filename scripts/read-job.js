@@ -26,20 +26,43 @@ function verdictOf(job) {
   return status === 'pass' || status === 'fail' || status === 'not_applicable' ? status : 'unknown';
 }
 
+const PUBLIC_URL_MAX_LENGTH = 2048;
+// https, a host and an optional port, then a path of URL-safe characters: no
+// query, no fragment, nothing a shell, an output line or a Markdown link reads.
+const PUBLIC_URL_SHAPE = /^https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9\-._~/%]*$/;
+
+/**
+ * The job's public page (answered when the project shares its verifications),
+ * or '' for none. The value lands in step outputs, a Markdown link and the fix
+ * prompt, so an answer of any other shape, or one the URL parser would rewrite,
+ * counts as none and the session link stands, as with an older API.
+ */
+function publicUrlOf(job) {
+  const value = job ? job.publicUrl : undefined;
+  if (typeof value !== 'string' || value.length > PUBLIC_URL_MAX_LENGTH || !PUBLIC_URL_SHAPE.test(value)) {
+    return '';
+  }
+  try {
+    return new URL(value).href === value ? value : '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * The link for the run, or nothing.
  *
- * The job's public page when the platform answers one (the project shares its
- * verifications), so a reader without a console account can open it. An older
- * API leaves the field out, and then the link is the console session.
+ * The job's public page when it has one, so a reader without a console
+ * account can open it; otherwise the console session.
  *
  * `attempt` is the run's session id and exists from the first claim, so a job
  * that failed while queued has an id and no link. Rendering the id alone there
  * is the honest answer; a link to a session that was never created is not.
  */
 function consoleUrl(job, consoleHost) {
-  if (job && typeof job.publicUrl === 'string' && job.publicUrl.length > 0) {
-    return job.publicUrl;
+  const publicUrl = publicUrlOf(job);
+  if (publicUrl !== '') {
+    return publicUrl;
   }
   const attempt = job && typeof job.attempt === 'string' ? job.attempt.trim() : '';
   const host = String(consoleHost || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
@@ -169,7 +192,7 @@ function main() {
   }
 }
 
-module.exports = { summarize, verdictOf, consoleUrl, parseOutput, platformPublishes, writeOutputs };
+module.exports = { summarize, verdictOf, consoleUrl, publicUrlOf, parseOutput, platformPublishes, writeOutputs };
 
 if (require.main === module) {
   main();

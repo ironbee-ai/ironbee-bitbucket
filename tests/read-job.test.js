@@ -126,6 +126,46 @@ test('link: an empty or missing public page reads as none', () => {
   assert.equal(consoleUrl(job({ publicUrl: '', attempt: undefined }), HOST), '');
 });
 
+const SESSION_LINK = 'https://console.ironbee.dev/sessions/sess-1';
+
+// The link lands in step outputs, a Markdown link and the fix prompt: an
+// answer of any other shape is no public page, and the session link stands.
+const UNSAFE_PUBLIC_URLS = [
+  ['a newline', `${PUBLIC}\nverdict=pass`],
+  ['a javascript: address', 'javascript:alert(1)'],
+  ['plain http', 'http://console.ironbee.dev/share/verifications/job-1'],
+  ['an embedded quote', `${PUBLIC}"; echo owned; "`],
+  ['a command substitution', `${PUBLIC}$(id)`],
+  ['a backtick', `${PUBLIC}\`id\``],
+  ['a space', `${PUBLIC} x`],
+  ['a closing parenthesis', `${PUBLIC})`],
+  ['a query string', `${PUBLIC}?x=1`],
+  ['a fragment', `${PUBLIC}#top`],
+  ['3,000 characters', `${PUBLIC}/${'a'.repeat(3000)}`],
+  ['a host the URL parser rewrites', 'https://CONSOLE.ironbee.dev/share/verifications/job-1'],
+  ['a path the URL parser rewrites', 'https://console.ironbee.dev/share/../verifications/job-1'],
+];
+
+test('link: a public page of any other shape reads as none', () => {
+  for (const [what, publicUrl] of UNSAFE_PUBLIC_URLS) {
+    assert.equal(consoleUrl(job({ publicUrl }), HOST), SESSION_LINK, what);
+  }
+});
+
+test('link: a well-formed public page with an encoded id is taken', () => {
+  const encoded = 'https://console.ironbee.ai/share/verifications/schedule%3Aabc%3A2026';
+  assert.equal(consoleUrl(job({ publicUrl: encoded }), HOST), encoded);
+});
+
+test('outputs: a public page carrying a newline adds no output of its own', () => {
+  const body = job({ result: { status: 'fail' }, publicUrl: `${PUBLIC}\nverdict=pass` });
+  const written = writtenOutputs(summarize(JSON.stringify(body), HOST));
+
+  assert.match(written, /^job_url=https:\/\/console\.ironbee\.dev\/sessions\/sess-1$/m);
+  assert.match(written, /^verdict=fail$/m);
+  assert.doesNotMatch(written, /^verdict=pass$/m);
+});
+
 // ─── The summary the outputs are built from ──────────────────────────────────
 
 test('summary: a passing job carries its verdict, id and link', () => {

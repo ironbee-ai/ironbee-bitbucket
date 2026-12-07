@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { publicUrlOf } = require('./read-job');
 
 // Shared by both report shapes, so a reader sees one product. Plain Markdown:
 // Bitbucket shows raw HTML as text, and an image takes no size.
@@ -159,9 +160,8 @@ function buildPlatformReport(job, options) {
   lines.push(HEADER);
   lines.push('');
 
-  // The job's public page when the project shares its verifications, as read-job.js reads it.
-  const publicUrl = job && typeof job.publicUrl === 'string' && job.publicUrl.length > 0 ? job.publicUrl : '';
-  const link = opts.jobUrl || publicUrl || (host && job && job.attempt ? `https://${host}/sessions/${job.attempt}` : '');
+  // The job's public page when the project shares its verifications, read as read-job.js reads it.
+  const link = opts.jobUrl || publicUrlOf(job) || (host && job && job.attempt ? `https://${host}/sessions/${job.attempt}` : '');
   if (link) {
     lines.push(`🔗 **[View the verification](${link})**`);
     // A fix round runs a second verification, and the badge above belongs to
