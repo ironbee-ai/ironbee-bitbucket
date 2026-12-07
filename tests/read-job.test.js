@@ -102,18 +102,12 @@ test('link: no configured host means no link', () => {
   assert.equal(jobUrlOf(job(), undefined), '');
 });
 
-test('link: the attempt is encoded rather than spliced', () => {
-  assert.equal(
-    jobUrlOf(job({ attempt: 'a b/c' }), HOST),
-    'https://console.ironbee.dev/sessions/a%20b%2Fc',
-  );
-});
-
-test('link: a Markdown link\'s characters in the attempt are encoded too', () => {
-  assert.equal(
-    jobUrlOf(job({ attempt: "a)b(c!d'e*f" }), HOST),
-    'https://console.ironbee.dev/sessions/a%29b%28c%21d%27e%2Af',
-  );
+test('link: an attempt off the API\'s id shape gives no link', () => {
+  for (const attempt of ['a b/c', '..', '.', "a)b(c!d'e*f", '\ud800', 'x'.repeat(129), '-lead']) {
+    assert.equal(jobUrlOf(job({ attempt }), HOST), '', JSON.stringify(attempt));
+  }
+  assert.equal(jobUrlOf(job({ attempt: '667dc5f7-b1c1-4a77-a937-12f8d66f8dc4' }), HOST),
+    'https://console.ironbee.dev/sessions/667dc5f7-b1c1-4a77-a937-12f8d66f8dc4');
 });
 
 const PUBLIC = 'https://console.ironbee.dev/share/verifications/job-1';

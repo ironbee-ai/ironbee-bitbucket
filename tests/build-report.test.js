@@ -194,12 +194,12 @@ test('a public page of any other shape is not linked, and the session is', () =>
   }
 });
 
-// The one way the link is built: an attempt's space and slash are encoded, so
-// the Markdown link holds.
-test('a session link encodes the attempt, as the outputs do', () => {
-  const report = buildPlatformReport(job({ result: { status: 'pass' }, attempt: ' a b/c ' }), OPTIONS);
-
-  assert.ok(report.includes('🔗 **[View the verification](https://console.ironbee.dev/sessions/a%20b%2Fc)**'));
+// The one way the link is built: the report takes the outputs' link, so an attempt off the id shape links nowhere.
+test('a session link follows the outputs\' rule', () => {
+  const ok = buildPlatformReport(job({ result: { status: 'pass' }, attempt: ' sess-2 ' }), OPTIONS);
+  assert.ok(ok.includes('🔗 **[View the verification](https://console.ironbee.dev/sessions/sess-2)**'));
+  const off = buildPlatformReport(job({ result: { status: 'pass' }, attempt: 'a b/c' }), OPTIONS);
+  assert.equal(off.includes('/sessions/'), false);
 });
 
 test('a well-formed public page with an encoded id is linked', () => {

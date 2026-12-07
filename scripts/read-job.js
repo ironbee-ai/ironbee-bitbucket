@@ -50,6 +50,12 @@ function publicUrlOf(job) {
 }
 
 /**
+ * The shape of an attempt id as the API writes it. Anything else in the answer, a path segment like `..`, a
+ * character a Markdown link ends on, a broken surrogate, gives no session link rather than a wrong one.
+ */
+const ATTEMPT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+/**
  * The job's link, or nothing: its public page when the project shares its
  * verifications, so a reader without a console account can open it, else its
  * console session. The one way the link is built, for the outputs and the report.
@@ -66,19 +72,12 @@ function jobUrlOf(job, consoleHost) {
   }
   const attempt = job && typeof job.attempt === 'string' ? job.attempt.trim() : '';
   const host = String(consoleHost || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
-  if (attempt === '' || host === '') {
+  if (!ATTEMPT_ID_PATTERN.test(attempt) || host === '') {
     return '';
   }
-  return `https://${host}/sessions/${encodePathSegment(attempt)}`;
+  return `https://${host}/sessions/${attempt}`;
 }
 
-/**
- * A path segment for a link that also sits inside a Markdown link: `encodeURIComponent` leaves `! ' ( ) *`,
- * and a `)` would end the link early.
- */
-function encodePathSegment(value) {
-  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-}
 
 /**
  * Whether the platform publishes this run on the pull request itself.
