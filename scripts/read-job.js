@@ -26,21 +26,58 @@ function verdictOf(job) {
   return status === 'pass' || status === 'fail' || status === 'not_applicable' ? status : 'unknown';
 }
 
+const PUBLIC_URL_MAX_LENGTH = 2048;
+// https, a host and an optional port, then a path of URL-safe characters: no
+// query, no fragment, nothing a shell, an output line or a Markdown link reads.
+const PUBLIC_URL_SHAPE = /^https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?\/[A-Za-z0-9\-._~/%]*$/;
+
 /**
- * The console link for the run, or nothing.
- *
- * `attempt` is the run's session id and exists from the first claim, so a job
- * that failed while queued has an id and no link. Rendering the id alone there
- * is the honest answer; a link to a session that was never created is not.
+ * The job's public page (answered when the project shares its verifications),
+ * or '' for none. The value lands in step outputs, a Markdown link and the fix
+ * prompt, so an answer of any other shape, or one the URL parser would rewrite,
+ * counts as none and the session link stands, as with an older API.
  */
-function consoleUrl(job, consoleHost) {
-  const attempt = job && typeof job.attempt === 'string' ? job.attempt.trim() : '';
-  const host = String(consoleHost || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
-  if (attempt === '' || host === '') {
+function publicUrlOf(job) {
+  const value = job ? job.publicUrl : undefined;
+  if (typeof value !== 'string' || value.length > PUBLIC_URL_MAX_LENGTH || !PUBLIC_URL_SHAPE.test(value)) {
     return '';
   }
-  return `https://${host}/sessions/${encodeURIComponent(attempt)}`;
+  try {
+    return new URL(value).href === value ? value : '';
+  } catch {
+    return '';
+  }
 }
+
+/**
+ * The shape of an attempt id as the API writes it. Anything else in the answer, a path segment like `..`, a
+ * character a Markdown link ends on, a broken surrogate, gives no session link rather than a wrong one.
+ */
+const ATTEMPT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+/**
+ * The job's link, or nothing: its public page when the project shares its
+ * verifications, so a reader without a console account can open it, else its
+ * console session. The one way the link is built, for the outputs and the report.
+ *
+ * `attempt` is the run's session id and exists from the first claim, so a job
+ * that failed while queued has no session link. Rendering the id alone there
+ * is the honest answer; a link to a session that was never created is not. A
+ * public page is the exception: a job that has one gets it with no attempt.
+ */
+function jobUrlOf(job, consoleHost) {
+  const publicUrl = publicUrlOf(job);
+  if (publicUrl !== '') {
+    return publicUrl;
+  }
+  const attempt = job && typeof job.attempt === 'string' ? job.attempt.trim() : '';
+  const host = String(consoleHost || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  if (!ATTEMPT_ID_PATTERN.test(attempt) || host === '') {
+    return '';
+  }
+  return `https://${host}/sessions/${attempt}`;
+}
+
 
 /**
  * Whether the platform publishes this run on the pull request itself.
@@ -90,7 +127,7 @@ function summarize(raw, consoleHost) {
     return {
       verdict: verdictOf(outcome.job),
       jobId: typeof outcome.job.id === 'string' ? outcome.job.id : '',
-      jobUrl: consoleUrl(outcome.job, consoleHost),
+      jobUrl: jobUrlOf(outcome.job, consoleHost),
       failureCode: '',
       failureMessage: '',
       platformPublishes: platformPublishes(outcome.job),
@@ -162,7 +199,7 @@ function main() {
   }
 }
 
-module.exports = { summarize, verdictOf, consoleUrl, parseOutput, platformPublishes, writeOutputs };
+module.exports = { summarize, verdictOf, jobUrlOf, parseOutput, platformPublishes, writeOutputs };
 
 if (require.main === module) {
   main();

@@ -150,7 +150,7 @@ test('the footer links to this pipe', () => {
 test('a job that never claimed an attempt renders without a link', () => {
   const report = buildPlatformReport(job({ attempt: undefined, result: { status: 'pass' } }), OPTIONS);
 
-  assert.equal(report.includes('View session in IronBee Console'), false);
+  assert.equal(report.includes('View the verification'), false);
   assert.match(report, /Job `job-1`/);
 });
 
@@ -161,6 +161,52 @@ test('an explicit job url wins over the one built from the attempt', () => {
   });
 
   assert.match(report, /https:\/\/console\.example\.com\/sessions\/other/);
+});
+
+const PUBLIC = 'https://console.ironbee.dev/share/verifications/job-1';
+
+test('a shared job links its public page when no job url was given', () => {
+  const report = buildPlatformReport(job({ result: { status: 'pass' }, publicUrl: PUBLIC }), OPTIONS);
+
+  assert.match(report, /🔗 \*\*\[View the verification\]\(https:\/\/console\.ironbee\.dev\/share\/verifications\/job-1\)\*\*/);
+  assert.equal(report.includes('/sessions/'), false);
+});
+
+test('an empty public page reads as none, and the session is linked', () => {
+  const report = buildPlatformReport(job({ result: { status: 'pass' }, publicUrl: '' }), OPTIONS);
+
+  assert.match(report, /\(https:\/\/console\.ironbee\.dev\/sessions\/sess-1\)/);
+});
+
+// The link is rendered into Markdown: an answer of any other shape is no public
+// page, and the session is linked instead.
+test('a public page of any other shape is not linked, and the session is', () => {
+  const unsafe = [
+    `${PUBLIC}\nverdict=pass`, 'javascript:alert(1)', 'http://console.ironbee.dev/share/verifications/job-1',
+    `${PUBLIC}"`, `${PUBLIC}$(id)`, `${PUBLIC}\`id\``, `${PUBLIC} x`, `${PUBLIC})`, `${PUBLIC}?x=1`,
+    `${PUBLIC}#top`, `${PUBLIC}/${'a'.repeat(3000)}`,
+  ];
+  for (const publicUrl of unsafe) {
+    const report = buildPlatformReport(job({ result: { status: 'pass' }, publicUrl }), OPTIONS);
+
+    assert.match(report, /🔗 \*\*\[View the verification\]\(https:\/\/console\.ironbee\.dev\/sessions\/sess-1\)\*\*/, publicUrl);
+    assert.equal(report.includes('/share/'), false, publicUrl);
+  }
+});
+
+// The one way the link is built: the report takes the outputs' link, so an attempt off the id shape links nowhere.
+test('a session link follows the outputs\' rule', () => {
+  const ok = buildPlatformReport(job({ result: { status: 'pass' }, attempt: ' sess-2 ' }), OPTIONS);
+  assert.ok(ok.includes('🔗 **[View the verification](https://console.ironbee.dev/sessions/sess-2)**'));
+  const off = buildPlatformReport(job({ result: { status: 'pass' }, attempt: 'a b/c' }), OPTIONS);
+  assert.equal(off.includes('/sessions/'), false);
+});
+
+test('a well-formed public page with an encoded id is linked', () => {
+  const encoded = 'https://console.ironbee.ai/share/verifications/schedule%3Aabc%3A2026';
+  const report = buildPlatformReport(job({ result: { status: 'pass' }, publicUrl: encoded }), OPTIONS);
+
+  assert.ok(report.includes(`🔗 **[View the verification](${encoded})**`));
 });
 
 test('a refusal marker is surfaced rather than hidden behind the verdict', () => {
@@ -230,7 +276,8 @@ test('both sessions are linked when a fix round ran', () => {
   });
 
   assert.match(report, /\(https:\/\/console\.example\/sessions\/second\)/);
-  assert.match(report, /the verification before the fix.*sessions\/first/);
+  assert.match(report, /↳ \[the verification before the fix\]\(https:\/\/console\.example\/sessions\/first\)/);
+  assert.equal(report.includes('[session]'), false);
 });
 
 test('a run with no fix round links one session and says nothing more', () => {

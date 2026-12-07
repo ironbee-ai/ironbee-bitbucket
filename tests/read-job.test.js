@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
-  summarize, verdictOf, consoleUrl, parseOutput, platformPublishes, writeOutputs,
+  summarize, verdictOf, jobUrlOf, parseOutput, platformPublishes, writeOutputs,
 } = require('../scripts/read-job.js');
 
 const HOST = 'console.ironbee.dev';
@@ -81,32 +81,90 @@ test('verdict: no job at all is unknown', () => {
 // ─── The console link ────────────────────────────────────────────────────────
 
 test('link: built from the attempt and the configured host', () => {
-  assert.equal(consoleUrl(job(), HOST), 'https://console.ironbee.dev/sessions/sess-1');
+  assert.equal(jobUrlOf(job(), HOST), 'https://console.ironbee.dev/sessions/sess-1');
 });
 
 test('link: the host may carry a scheme or a trailing slash', () => {
   for (const host of ['https://console.ironbee.dev', 'console.ironbee.dev/', 'https://console.ironbee.dev/']) {
-    assert.equal(consoleUrl(job(), host), 'https://console.ironbee.dev/sessions/sess-1');
+    assert.equal(jobUrlOf(job(), host), 'https://console.ironbee.dev/sessions/sess-1');
   }
 });
 
 // A job that failed while queued never claimed an attempt. A link to a session
 // that was never created is worse than no link.
 test('link: no attempt means no link', () => {
-  assert.equal(consoleUrl(job({ attempt: undefined }), HOST), '');
-  assert.equal(consoleUrl(job({ attempt: '' }), HOST), '');
+  assert.equal(jobUrlOf(job({ attempt: undefined }), HOST), '');
+  assert.equal(jobUrlOf(job({ attempt: '' }), HOST), '');
 });
 
 test('link: no configured host means no link', () => {
-  assert.equal(consoleUrl(job(), ''), '');
-  assert.equal(consoleUrl(job(), undefined), '');
+  assert.equal(jobUrlOf(job(), ''), '');
+  assert.equal(jobUrlOf(job(), undefined), '');
 });
 
-test('link: the attempt is encoded rather than spliced', () => {
-  assert.equal(
-    consoleUrl(job({ attempt: 'a b/c' }), HOST),
-    'https://console.ironbee.dev/sessions/a%20b%2Fc',
-  );
+test('link: an attempt off the API\'s id shape gives no link', () => {
+  for (const attempt of ['a b/c', '..', '.', "a)b(c!d'e*f", '\ud800', 'x'.repeat(129), '-lead']) {
+    assert.equal(jobUrlOf(job({ attempt }), HOST), '', JSON.stringify(attempt));
+  }
+  assert.equal(jobUrlOf(job({ attempt: '667dc5f7-b1c1-4a77-a937-12f8d66f8dc4' }), HOST),
+    'https://console.ironbee.dev/sessions/667dc5f7-b1c1-4a77-a937-12f8d66f8dc4');
+});
+
+const PUBLIC = 'https://console.ironbee.dev/share/verifications/job-1';
+
+// A project that shares its verifications gets the job's public page, which a
+// reader without a console account can open.
+test('link: the job\'s public page when it has one', () => {
+  assert.equal(jobUrlOf(job({ publicUrl: PUBLIC }), HOST), PUBLIC);
+  assert.equal(jobUrlOf(job({ publicUrl: PUBLIC, attempt: undefined }), ''), PUBLIC);
+});
+
+// An older API leaves the field out, and the link is the session as before.
+test('link: an empty or missing public page reads as none', () => {
+  for (const publicUrl of [undefined, null, '', 42]) {
+    assert.equal(jobUrlOf(job({ publicUrl }), HOST), 'https://console.ironbee.dev/sessions/sess-1');
+  }
+  assert.equal(jobUrlOf(job({ publicUrl: '', attempt: undefined }), HOST), '');
+});
+
+const SESSION_LINK = 'https://console.ironbee.dev/sessions/sess-1';
+
+// The link lands in step outputs, a Markdown link and the fix prompt: an
+// answer of any other shape is no public page, and the session link stands.
+const UNSAFE_PUBLIC_URLS = [
+  ['a newline', `${PUBLIC}\nverdict=pass`],
+  ['a javascript: address', 'javascript:alert(1)'],
+  ['plain http', 'http://console.ironbee.dev/share/verifications/job-1'],
+  ['an embedded quote', `${PUBLIC}"; echo owned; "`],
+  ['a command substitution', `${PUBLIC}$(id)`],
+  ['a backtick', `${PUBLIC}\`id\``],
+  ['a space', `${PUBLIC} x`],
+  ['a closing parenthesis', `${PUBLIC})`],
+  ['a query string', `${PUBLIC}?x=1`],
+  ['a fragment', `${PUBLIC}#top`],
+  ['3,000 characters', `${PUBLIC}/${'a'.repeat(3000)}`],
+  ['a host the URL parser rewrites', 'https://CONSOLE.ironbee.dev/share/verifications/job-1'],
+  ['a path the URL parser rewrites', 'https://console.ironbee.dev/share/../verifications/job-1'],
+];
+
+test('link: a public page of any other shape reads as none', () => {
+  for (const [what, publicUrl] of UNSAFE_PUBLIC_URLS) {
+    assert.equal(jobUrlOf(job({ publicUrl }), HOST), SESSION_LINK, what);
+  }
+});
+
+test('link: a well-formed public page with an encoded id is taken', () => {
+  const encoded = 'https://console.ironbee.ai/share/verifications/schedule%3Aabc%3A2026';
+  assert.equal(jobUrlOf(job({ publicUrl: encoded }), HOST), encoded);
+});
+
+test('outputs: a public page carrying a newline adds no output of its own', () => {
+  const body = job({ result: { status: 'fail' }, publicUrl: `${PUBLIC}\nverdict=pass` });
+  const written = writtenOutputs(summarize(JSON.stringify(body), HOST));
+
+  assert.match(written, /^job_url=https:\/\/console\.ironbee\.dev\/sessions\/sess-1$/m);
+  assert.match(written, /^verdict=fail$/m);
+  assert.doesNotMatch(written, /^verdict=pass$/m);
 });
 
 // ─── The summary the outputs are built from ──────────────────────────────────
@@ -129,6 +187,11 @@ test('summary: a failing job is reported as a verdict, not as an error', () => {
   assert.equal(summary.verdict, 'fail');
   assert.equal(summary.failureMessage, '');
   assert.notEqual(summary.job, null);
+});
+
+test('summary: a shared job\'s link is its public page', () => {
+  const summary = summarize(JSON.stringify(job({ result: { status: 'pass' }, publicUrl: PUBLIC })), HOST);
+  assert.equal(summary.jobUrl, PUBLIC);
 });
 
 test('summary: a job that never claimed an attempt has an id and no link', () => {
