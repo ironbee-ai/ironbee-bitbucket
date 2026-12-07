@@ -109,6 +109,23 @@ test('link: the attempt is encoded rather than spliced', () => {
   );
 });
 
+const PUBLIC = 'https://console.ironbee.dev/share/verifications/job-1';
+
+// A project that shares its verifications gets the job's public page, which a
+// reader without a console account can open.
+test('link: the job\'s public page when it has one', () => {
+  assert.equal(consoleUrl(job({ publicUrl: PUBLIC }), HOST), PUBLIC);
+  assert.equal(consoleUrl(job({ publicUrl: PUBLIC, attempt: undefined }), ''), PUBLIC);
+});
+
+// An older API leaves the field out, and the link is the session as before.
+test('link: an empty or missing public page reads as none', () => {
+  for (const publicUrl of [undefined, null, '', 42]) {
+    assert.equal(consoleUrl(job({ publicUrl }), HOST), 'https://console.ironbee.dev/sessions/sess-1');
+  }
+  assert.equal(consoleUrl(job({ publicUrl: '', attempt: undefined }), HOST), '');
+});
+
 // ─── The summary the outputs are built from ──────────────────────────────────
 
 test('summary: a passing job carries its verdict, id and link', () => {
@@ -129,6 +146,11 @@ test('summary: a failing job is reported as a verdict, not as an error', () => {
   assert.equal(summary.verdict, 'fail');
   assert.equal(summary.failureMessage, '');
   assert.notEqual(summary.job, null);
+});
+
+test('summary: a shared job\'s link is its public page', () => {
+  const summary = summarize(JSON.stringify(job({ result: { status: 'pass' }, publicUrl: PUBLIC })), HOST);
+  assert.equal(summary.jobUrl, PUBLIC);
 });
 
 test('summary: a job that never claimed an attempt has an id and no link', () => {

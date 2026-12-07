@@ -447,7 +447,7 @@ The pipe writes its outputs to `.ironbee/outputs.env` in the clone, which the st
 | `IRONBEE_VERDICT` | `pass`, `fail`, `not_applicable`, or `unknown`. The step passes on `pass`, and on `not_applicable` in a run that applied no fix. `not_applicable` means the run verified nothing: the report says so, and in platform mode the step log also carries a notice. After a fix it fails the step, since the fix went unverified |
 | `IRONBEE_MODE` | Where the verification ran: `platform` or `local` |
 | `IRONBEE_JOB_ID` | Verification job id — platform mode only |
-| `IRONBEE_JOB_URL` | IronBee Console link for the run — platform mode only, once the job has started |
+| `IRONBEE_JOB_URL` | Link to the run — platform mode only. The verification's public page when the project shares its verifications, otherwise the IronBee Console session once the job has started. The report links the same page |
 | `IRONBEE_ARTIFACTS_URL` | The step's page, whose Artifacts tab holds the verification evidence — **local mode only**. In platform mode the evidence is captured on the platform and lives in the Console; this output is empty |
 | `IRONBEE_PLATFORM_PUBLISHES` | `true` when the platform publishes the run on the pull request itself, so the pipe posted no report comment; `false` otherwise, and always in local mode |
 

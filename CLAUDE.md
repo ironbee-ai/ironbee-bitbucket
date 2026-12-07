@@ -77,7 +77,8 @@ scripts/
   resolve-plan.js           # mode, what is verified (web / api), target, port, repo binding,
                             #   CLI flags, budget floor
   read-job.js               # `ironbee verify --json` output -> verdict / job_id / job_url /
-                            #   failure_code / platform_publishes
+                            #   failure_code / platform_publishes; job_url is the job's
+                            #   `publicUrl` when it has one, else the console session
   build-report.js           # report markdown, from artifacts (local) or a job body (platform)
   build-fix-prompt.js       # fix-only prompt built from a failing verdict
   fix-paths.js              # the paths a fix touched: a tree snapshot before it, the diff
@@ -165,7 +166,7 @@ read, and the step's output variables when it declares them:
 
 - `IRONBEE_VERDICT` — `pass` / `fail` / `not_applicable` / `unknown`
 - `IRONBEE_MODE` — where the verification ran (`platform` / `local`)
-- `IRONBEE_JOB_ID`, `IRONBEE_JOB_URL` — platform mode only
+- `IRONBEE_JOB_ID`, `IRONBEE_JOB_URL` — platform mode only. `IRONBEE_JOB_URL` is the job's `publicUrl` (its public page, answered when the project shares its verifications) when that is a non-empty string, else the console session link; an older API that leaves the field out reads as none. The report's link is the same one
 - `IRONBEE_ARTIFACTS_URL` — local mode only; platform evidence lives in the Console
 - `IRONBEE_PLATFORM_PUBLISHES` — `true` when the platform publishes the run on the pull request itself; `false` otherwise, and in local mode
 

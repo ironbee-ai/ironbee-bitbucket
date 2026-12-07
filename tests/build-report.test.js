@@ -150,7 +150,7 @@ test('the footer links to this pipe', () => {
 test('a job that never claimed an attempt renders without a link', () => {
   const report = buildPlatformReport(job({ attempt: undefined, result: { status: 'pass' } }), OPTIONS);
 
-  assert.equal(report.includes('View session in IronBee Console'), false);
+  assert.equal(report.includes('View the verification'), false);
   assert.match(report, /Job `job-1`/);
 });
 
@@ -161,6 +161,21 @@ test('an explicit job url wins over the one built from the attempt', () => {
   });
 
   assert.match(report, /https:\/\/console\.example\.com\/sessions\/other/);
+});
+
+const PUBLIC = 'https://console.ironbee.dev/share/verifications/job-1';
+
+test('a shared job links its public page when no job url was given', () => {
+  const report = buildPlatformReport(job({ result: { status: 'pass' }, publicUrl: PUBLIC }), OPTIONS);
+
+  assert.match(report, /🔗 \*\*\[View the verification\]\(https:\/\/console\.ironbee\.dev\/share\/verifications\/job-1\)\*\*/);
+  assert.equal(report.includes('/sessions/'), false);
+});
+
+test('an empty public page reads as none, and the session is linked', () => {
+  const report = buildPlatformReport(job({ result: { status: 'pass' }, publicUrl: '' }), OPTIONS);
+
+  assert.match(report, /\(https:\/\/console\.ironbee\.dev\/sessions\/sess-1\)/);
 });
 
 test('a refusal marker is surfaced rather than hidden behind the verdict', () => {

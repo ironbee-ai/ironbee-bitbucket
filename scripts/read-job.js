@@ -27,13 +27,20 @@ function verdictOf(job) {
 }
 
 /**
- * The console link for the run, or nothing.
+ * The link for the run, or nothing.
+ *
+ * The job's public page when the platform answers one (the project shares its
+ * verifications), so a reader without a console account can open it. An older
+ * API leaves the field out, and then the link is the console session.
  *
  * `attempt` is the run's session id and exists from the first claim, so a job
  * that failed while queued has an id and no link. Rendering the id alone there
  * is the honest answer; a link to a session that was never created is not.
  */
 function consoleUrl(job, consoleHost) {
+  if (job && typeof job.publicUrl === 'string' && job.publicUrl.length > 0) {
+    return job.publicUrl;
+  }
   const attempt = job && typeof job.attempt === 'string' ? job.attempt.trim() : '';
   const host = String(consoleHost || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
   if (attempt === '' || host === '') {
