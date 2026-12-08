@@ -111,7 +111,7 @@ pipelines:
 
 A pipe sees the step's default Bitbucket variables, but a repository variable only when the step passes it, so each one the run needs is named under `variables:`. `BITBUCKET_OAUTH_TOKEN` is the step's own token — see [The token](#the-token). To start the application inside the pipe instead, see [Starting the application in the pipe](#starting-the-application-in-the-pipe).
 
-Pin `:v1` for the latest public release, `:v1.6.0` for an exact one, or `:v0`, the internal line used while a change is tried.
+Pin `:v1` for the latest public release, `:v1.7.1` for an exact one, or `:v0`, the internal line used while a change is tried.
 
 ## Trigger Modes
 
