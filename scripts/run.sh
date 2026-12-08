@@ -900,12 +900,15 @@ step_build_prompt() {
     fi
   fi
 
-  # The environment under test, whatever the prompt is.
-  if [[ "$USER_CONTEXT" =~ [^[:space:]] ]]; then
+  # The environment under test, whatever the prompt is. Trimmed, as on the
+  # platform.
+  CONTEXT_TEXT="${USER_CONTEXT#"${USER_CONTEXT%%[![:space:]]*}"}"
+  CONTEXT_TEXT="${CONTEXT_TEXT%"${CONTEXT_TEXT##*[![:space:]]}"}"
+  if [ -n "$CONTEXT_TEXT" ]; then
     {
       echo ""
       echo "## Environment under test"
-      printf "%s\n" "$USER_CONTEXT"
+      printf "%s\n" "$CONTEXT_TEXT"
     } >> "$PROMPT"
   fi
 

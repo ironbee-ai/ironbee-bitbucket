@@ -35,16 +35,20 @@ function buildVerifyPrompt({ userPrompt, userContext }) {
   return `${head}${head.length > 0 ? '\n\n' : ''}${CONTEXT_HEADER}\n${context}`;
 }
 
+/** A text's length as the platform counts it, its line ends as LF. */
+function platformLength(text) {
+  return String(text).replace(/\r\n/g, '\n').length;
+}
+
 /**
  * Why the text cannot be sent, or null. Only a text with a context is judged:
- * the prompt alone goes to the platform as it always did. Counted as the
- * platform counts, its line ends as LF.
+ * the prompt alone goes to the platform as it always did.
  */
 function overCap(text, userContext) {
   if (String(userContext == null ? '' : userContext).trim().length === 0) {
     return null;
   }
-  const length = text.replace(/\r\n/g, '\n').length;
+  const length = platformLength(text);
   if (length <= PROMPT_MAX_CHARS) {
     return null;
   }
@@ -72,7 +76,7 @@ function main() {
   }
 }
 
-module.exports = { buildVerifyPrompt, overCap, CONTEXT_HEADER, PROMPT_MAX_CHARS };
+module.exports = { buildVerifyPrompt, overCap, platformLength, CONTEXT_HEADER, PROMPT_MAX_CHARS };
 
 if (require.main === module) {
   main();

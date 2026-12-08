@@ -844,6 +844,9 @@ test('pipe: a local run carries the context in a section of its own, with the pr
   const alone = localPromptOf({ VERIFICATION_CONTEXT: CONTEXT });
   assert.match(alone, new RegExp(`\n## Environment under test\n${CONTEXT}\n`));
   assert.doesNotMatch(alone, /Additional Instructions/);
+
+  // Trimmed, as the platform's text is.
+  assert.equal(localPromptOf({ VERIFICATION_CONTEXT: `\n  ${CONTEXT} \n\n` }), alone);
 });
 
 test('pipe: an empty context adds nothing to a local run\'s prompt', () => {

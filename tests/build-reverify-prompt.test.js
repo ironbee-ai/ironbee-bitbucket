@@ -8,7 +8,7 @@ const {
   PROMPT_MAX_CHARS,
   MIN_SUMMARY_CHARS,
 } = require('../scripts/build-reverify-prompt.js');
-const { CONTEXT_HEADER } = require('../scripts/build-verify-prompt.js');
+const { CONTEXT_HEADER, platformLength } = require('../scripts/build-verify-prompt.js');
 
 // What this prevents, from a real run: the fix was correct and the rebuilt
 // container was serving it, and the re-verification failed anyway — it read the
@@ -111,4 +111,17 @@ test('reverify: an empty context changes nothing', () => {
     assert.equal(buildReverifyPrompt({ ...args, userContext }), buildReverifyPrompt(args));
     assert.equal(buildReverifyPrompt({ userPrompt: 'test the checkout', userContext }), 'test the checkout');
   }
+});
+
+// The platform counts line ends as LF, so CR characters take no room from the
+// fix note.
+test('reverify: the caller text is counted as the platform counts it', () => {
+  // Counted with its CR characters, this leaves the note less than its floor.
+  const userContext = 'a line of the context\r\n'.repeat(145);
+
+  const prompt = buildReverifyPrompt({ userPrompt: '', userContext, fixSummary: 'Fixed the discount check.' });
+
+  assert.match(prompt, /NOT pushed/);
+  assert.match(prompt, /Fixed the discount check\.$/);
+  assert.ok(platformLength(prompt) <= PROMPT_MAX_CHARS);
 });

@@ -21,7 +21,7 @@
 const fs = require('fs');
 // The cap, the first verification's: overshooting it here is a 400 at create
 // time too, which loses the re-verification entirely rather than degrading it.
-const { buildVerifyPrompt, PROMPT_MAX_CHARS } = require('./build-verify-prompt');
+const { buildVerifyPrompt, platformLength, PROMPT_MAX_CHARS } = require('./build-verify-prompt');
 
 /** Below this, a fix note is too clipped to tell the agent anything useful. */
 const MIN_SUMMARY_CHARS = 200;
@@ -83,7 +83,7 @@ function buildReverifyPrompt({ userPrompt, userContext, fixSummary }) {
   }
 
   const separator = user.length > 0 ? '\n\n' : '';
-  const budget = PROMPT_MAX_CHARS - user.length - separator.length - HEADER.length - 1;
+  const budget = PROMPT_MAX_CHARS - platformLength(user) - separator.length - HEADER.length - 1;
   if (budget < MIN_SUMMARY_CHARS) {
     return user;
   }
