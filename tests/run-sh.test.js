@@ -368,13 +368,22 @@ test('reverify: the pipe\'s own restart is watched as the first start was', () =
 });
 
 // The restarted application sees the job's environment as the first start did:
-// nothing of the watch, and a port variable of its own left as it was.
+// a port variable of its own left as it was, and one named as the watch's is
+// too, which it would not be were the watch's set before the restart.
 test('reverify: the restarted application gets no port of the pipe\'s', () => {
-  const run = reverify({ restart: '', start: 'env > app-env.txt; sleep 30', seconds: 2, env: { APP_PORT: '8081' } });
-  const seen = fs.readFileSync(path.join(run.dir, 'app-env.txt'), 'utf8');
-  assert.match(seen, /^APP_PORT=8081$/m);
-  assert.doesNotMatch(seen, /^WATCH_PORT=/m);
-  spawnSync('bash', ['-c', `kill -- -"$(cat '${path.join(run.dir, '.ironbee', 'app.pid')}')"`]);
+  const run = reverify({
+    restart: '',
+    start: 'env > app-env.tmp && mv app-env.tmp app-env.txt; sleep 30',
+    seconds: 2,
+    env: { APP_PORT: '8081', WATCH_PORT: 'the job\'s own' },
+  });
+  try {
+    const seen = fs.readFileSync(path.join(run.dir, 'app-env.txt'), 'utf8');
+    assert.match(seen, /^APP_PORT=8081$/m);
+    assert.match(seen, /^WATCH_PORT=the job's own$/m);
+  } finally {
+    spawnSync('bash', ['-c', `kill -- -"$(cat '${path.join(run.dir, '.ironbee', 'app.pid')}')"`]);
+  }
 });
 
 // A restart command runs to completion and starts nothing this pipe watches:
