@@ -37,7 +37,7 @@ Nothing is written to disk for it; the values live only in those steps' environm
 
 ## A web application or an API
 
-`VERIFICATION_TYPE` (`web` by default, or `api`) is resolved and checked by `resolve-plan.js` and published as the plan's `verification_type` output. On the platform it is the CLI's target word, `ironbee verify run "$VERIFICATION_TYPE"`, in both the verification and the re-verification: the CLI's two targets take the same options, so nothing else differs. In the pipe, an API is verified with the backend DevTools, whose protocol calls are the backend cycle's evidence: the `Configure IronBee` step turns `backend` on and `browser` off after the `IRONBEE_EXTRA_CONFIG` merge, so no setting brings the browser back, and the Chromium install is skipped. The Playwright cache is the step's own, so it is restored and saved as the step declares it, and an API run puts nothing in it. The local prompt says the application is an API verified by calling it, and asks for requests and responses as evidence instead of screenshots. A deployed API answering 401 or 403 to the reachability check is a warning, not the deployment-protection refusal, and its advice follows the engine: `APP_SECRET_HEADERS` or `VERIFICATION_PROMPT` on the platform, `VERIFICATION_PROMPT` alone in the pipe, where the headers do nothing, and a check that carried `APP_SECRET_HEADERS` and was still refused is told to check the credentials in them. The fix round's prompt reads the type too.
+`VERIFICATION_TYPE` (`web` by default, or `api`) is resolved and checked by `resolve-plan.js` and published as the plan's `verification_type` output. On the platform it is the CLI's target word, `ironbee verify run "$VERIFICATION_TYPE"`, in both the verification and the re-verification: the CLI's two targets take the same options, so nothing else differs. In the pipe, an API is verified with the backend DevTools, whose protocol calls are the backend cycle's evidence: the `Configure IronBee` step turns `backend` on and `browser` off after the `IRONBEE_EXTRA_CONFIG` merge, so no setting brings the browser back, and the Chromium install is skipped. The Playwright cache is the step's own, so it is restored and saved as the step declares it, and an API run puts nothing in it. The local prompt says the application is an API verified by calling it, and asks for requests and responses as evidence instead of screenshots. A deployed API answering 401 or 403 to the reachability check is a warning, not the deployment-protection refusal, and its advice follows the engine: `APP_SECRET_HEADERS` or `VERIFICATION_CONTEXT` on the platform, `VERIFICATION_CONTEXT` alone in the pipe, where the headers do nothing, and a check that carried `APP_SECRET_HEADERS` and was still refused is told to check the credentials in them. The fix round's prompt reads the type too.
 
 ## Architecture
 
@@ -83,6 +83,8 @@ scripts/
   build-fix-prompt.js       # fix-only prompt built from a failing verdict
   fix-paths.js              # the paths a fix touched: a tree snapshot before it, the diff
                             #   after it, and the staging of those paths alone
+  build-verify-prompt.js    # a platform run's prompt: the prompt, then VERIFICATION_CONTEXT
+                            #   under its own heading
   build-reverify-prompt.js  # the re-verification's prompt, with the fix round's account
   gate.js                   # whether the run passes
   annotations.js            # ERROR: / WARNING: / NOTICE: and headers, for Bitbucket
@@ -116,7 +118,7 @@ Grouped by area in `pipe.yml` and in `pipe.sh`'s table, in the action's order, a
 **IronBee — config & hygiene:** `IRONBEE_EXTRA_CONFIG` (raw JSON, deep-merged into `.ironbee/config.json`), `IRONBEE_EXCLUDE_FILES`
 **Claude auth (one required for local mode and fixing):** `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`
 **Claude Code — install & runtime (local only):** `CLAUDE_CODE_CLI_VERSION`, `CLAUDE_CODE_MODEL`, `CLAUDE_CODE_MAX_TURNS`, `CLAUDE_CODE_ARGS`
-**What to verify:** `VERIFICATION_TYPE`, `VERIFICATION_PROMPT`, `VERIFICATION_AUTO`, `VERIFICATION_APPLY_FIX`
+**What to verify:** `VERIFICATION_TYPE`, `VERIFICATION_PROMPT`, `VERIFICATION_CONTEXT`, `VERIFICATION_AUTO`, `VERIFICATION_APPLY_FIX`
 **App:** `APP_INSTALL_COMMAND`, `APP_BUILD_COMMAND`, `APP_START_COMMAND`, `APP_URL`, `APP_PORT`, `APP_RESTART_COMMAND`, `APP_LOGS_COMMAND`, `APP_WAIT_SECONDS`, `APP_HEADERS`, `APP_SECRET_HEADERS`
 **Bitbucket:** `BITBUCKET_OAUTH_TOKEN`, `EVENT_NAME`
 **Options:** `WORKING_DIRECTORY`, `VERBOSE`
@@ -184,6 +186,7 @@ read, and the step's output variables when it declares them:
 - PR comments are created/updated (not duplicated) through the REST API
 - No report comment when the job carries a `publication` (`platform_publishes=true` from `read-job.js`, the re-verified job's answer first): the platform writes that run on the pull request itself, and the report stays in the step log
 - User prompt passed via env var or file, never as a shell word
+- `VERIFICATION_CONTEXT` goes with every prompt: a section of its own in the local prompt, and after the prompt under its own heading on the platform (`build-verify-prompt.js`), in the re-verification too. A prompt and context over the platform's 4,000-character cap stop the platform step before the CLI, naming the context; a prompt alone is left to the platform as before. Empty sends exactly what a run sent before it existed
 - IronBee API key never written to `.ironbee/config.json`; provided as `IRONBEE_API_KEY` env on the `ironbee install` and `claude` steps
 - `BITBUCKET_OAUTH_TOKEN` reaches node through the environment and git through the credential helper; it is never on a command line and never printed
 - The pipe performs the commit and the push; the agent only edits files

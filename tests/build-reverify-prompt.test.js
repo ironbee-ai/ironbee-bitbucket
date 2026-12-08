@@ -8,6 +8,7 @@ const {
   PROMPT_MAX_CHARS,
   MIN_SUMMARY_CHARS,
 } = require('../scripts/build-reverify-prompt.js');
+const { CONTEXT_HEADER, platformLength } = require('../scripts/build-verify-prompt.js');
 
 // What this prevents, from a real run: the fix was correct and the rebuilt
 // container was serving it, and the re-verification failed anyway — it read the
@@ -76,4 +77,62 @@ test('reverify: a clipped note says it was clipped, and ends on a line', () => {
 
   assert.match(prompt, /\[…truncated\]$/);
   assert.equal(prompt.includes('NOT pushed'), true);
+});
+
+// The re-verification repeats the first verification's question in its
+// environment: the context goes with it, after the prompt, before the note.
+test('reverify: the context is carried as the first verification sent it, the note after it', () => {
+  const userContext = 'Sign in as demo@example.com; payments are off here.';
+  const prompt = buildReverifyPrompt({
+    userPrompt: 'test the checkout',
+    userContext,
+    fixSummary: 'Fixed the discount check.',
+  });
+
+  assert.match(prompt, new RegExp(`^test the checkout\\n\\n${CONTEXT_HEADER}\\n${userContext}\\n\\nFixes have already been applied`));
+  assert.match(prompt, /Fixed the discount check\.$/);
+  assert.equal(
+    buildReverifyPrompt({ userPrompt: '', userContext, fixSummary: '' }),
+    `${CONTEXT_HEADER}\n${userContext}`,
+  );
+});
+
+test('reverify: the context keeps its full length, and the note takes what is left', () => {
+  const userContext = 'c'.repeat(PROMPT_MAX_CHARS - 100);
+
+  const prompt = buildReverifyPrompt({ userPrompt: 'test the checkout', userContext, fixSummary: 's'.repeat(2000) });
+
+  assert.equal(prompt, `test the checkout\n\n${CONTEXT_HEADER}\n${userContext}`);
+});
+
+test('reverify: an empty context changes nothing', () => {
+  for (const userContext of ['', undefined, '  \n']) {
+    const args = { userPrompt: 'test the checkout', fixSummary: 'Fixed the discount check.' };
+    assert.equal(buildReverifyPrompt({ ...args, userContext }), buildReverifyPrompt(args));
+    assert.equal(buildReverifyPrompt({ userPrompt: 'test the checkout', userContext }), 'test the checkout');
+  }
+});
+
+// The platform counts line ends as LF, so CR characters take no room from the
+// fix note.
+test('reverify: the caller text is counted as the platform counts it', () => {
+  // Counted with its CR characters, this leaves the note less than its floor.
+  const userContext = 'a line of the context\r\n'.repeat(145);
+
+  const prompt = buildReverifyPrompt({ userPrompt: '', userContext, fixSummary: 'Fixed the discount check.' });
+
+  assert.match(prompt, /NOT pushed/);
+  assert.match(prompt, /Fixed the discount check\.$/);
+  assert.ok(platformLength(prompt) <= PROMPT_MAX_CHARS);
+});
+
+test('reverify: the fix note is measured as the platform measures it', () => {
+  // Counted with its CR characters, this note would be clipped.
+  const fixSummary = 'a line of the fix\r\n'.repeat(190);
+
+  const prompt = buildReverifyPrompt({ userPrompt: '', fixSummary });
+
+  assert.doesNotMatch(prompt, /truncated/);
+  assert.match(prompt, /a line of the fix$/);
+  assert.ok(platformLength(prompt) <= PROMPT_MAX_CHARS);
 });

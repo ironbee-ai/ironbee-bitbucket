@@ -582,11 +582,11 @@ step_check_deployment() {
   # the API wants other credentials in them.
   if [ "$VERIFICATION_TYPE" = "api" ] && { [ "$STATUS" = "401" ] || [ "$STATUS" = "403" ]; }; then
     if [ -n "$SECRET_HEADERS" ]; then
-      annotate_warning "$APP_URL answers $STATUS with the headers given. Check that the credentials in them are valid for this API, or say in VERIFICATION_PROMPT how to obtain them."
+      annotate_warning "$APP_URL answers $STATUS with the headers given. Check that the credentials in them are valid for this API, or say in VERIFICATION_CONTEXT how to obtain them."
     elif [ "$PLAN_mode" = platform ]; then
-      annotate_warning "$APP_URL answers $STATUS. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them."
+      annotate_warning "$APP_URL answers $STATUS. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_CONTEXT how to obtain them."
     else
-      annotate_warning "$APP_URL answers $STATUS. If the API needs credentials, say in VERIFICATION_PROMPT how the agent obtains them."
+      annotate_warning "$APP_URL answers $STATUS. If the API needs credentials, say in VERIFICATION_CONTEXT how the agent obtains them."
     fi
   elif [ "$STATUS" = "401" ] || [ "$STATUS" = "403" ]; then
     annotate_error "$APP_URL answers $STATUS — it is behind deployment protection."
@@ -810,6 +810,7 @@ fi
 # Build verification prompt
 step_build_prompt() {
   export USER_PROMPT="$INPUT_VERIFICATION_PROMPT"
+  export USER_CONTEXT="$INPUT_VERIFICATION_CONTEXT"
   export VERIFICATION_TYPE="$PLAN_verification_type"
 
   ARTIFACTS_DIR="$(pwd)/.ironbee/artifacts"
@@ -897,6 +898,18 @@ step_build_prompt() {
     if [ -n "$PLAN_target_port" ]; then
       echo "- Application port: ${PLAN_target_port}" >> "$PROMPT"
     fi
+  fi
+
+  # The environment under test, whatever the prompt is. Trimmed, as on the
+  # platform.
+  CONTEXT_TEXT="${USER_CONTEXT#"${USER_CONTEXT%%[![:space:]]*}"}"
+  CONTEXT_TEXT="${CONTEXT_TEXT%"${CONTEXT_TEXT##*[![:space:]]}"}"
+  if [ -n "$CONTEXT_TEXT" ]; then
+    {
+      echo ""
+      echo "## Environment under test"
+      printf "%s\n" "$CONTEXT_TEXT"
+    } >> "$PROMPT"
   fi
 
   # Evidence instructions
@@ -1065,6 +1078,7 @@ step_platform_verify() {
   export IRONBEE_API_KEY="$INPUT_IRONBEE_API_KEY"
   export API_URL_OVERRIDE="$INPUT_IRONBEE_API_URL"
   export USER_PROMPT="$INPUT_VERIFICATION_PROMPT"
+  export USER_CONTEXT="$INPUT_VERIFICATION_CONTEXT"
   export CLI_ARGS="$PLAN_cli_args"
   export INPUT_APP_SECRET_HEADERS
   # The CLI's target word, `web` or `api`, checked by the plan.
@@ -1100,10 +1114,11 @@ step_platform_verify() {
     fi
   done < <(node "$IRONBEE_BITBUCKET_HOME/scripts/resolve-plan.js" --secret-header-args)
 
-  # Through a file, never a shell word: the prompt is caller text and a
-  # command line is the one place it could become a command.
-  if [ -n "$USER_PROMPT" ]; then
-    printf '%s\n' "$USER_PROMPT" > .ironbee/prompt.txt
+  # Through a file, never a shell word: the prompt and the context are
+  # caller text and a command line is the one place they could become a
+  # command. Together over the platform's cap, they stop the step here.
+  node "$IRONBEE_BITBUCKET_HOME/scripts/build-verify-prompt.js" .ironbee/prompt.txt
+  if [ -s .ironbee/prompt.txt ]; then
     ARGS+=("--prompt-file" ".ironbee/prompt.txt")
   fi
 
@@ -1358,6 +1373,7 @@ step_platform_reverify() {
   # run (IRONBEE_API_KEY is already in this step's environment).
   export IRONBEE_COLLECTOR_URL="$PLAN_collector_url"
   export USER_PROMPT="$INPUT_VERIFICATION_PROMPT"
+  export USER_CONTEXT="$INPUT_VERIFICATION_CONTEXT"
   export VERIFICATION_TYPE="$PLAN_verification_type"
 
   if [ -n "$API_URL_OVERRIDE" ]; then
@@ -1390,11 +1406,11 @@ step_platform_reverify() {
     fi
   done < <(node "$IRONBEE_BITBUCKET_HOME/scripts/resolve-plan.js" --secret-header-args)
 
-  # The caller's own prompt, which the first verification also carried,
-  # plus what the fix round says it repaired. Without the second half the
-  # run reads a repository that predates the fixes and reports them as
-  # unfixed; without the first it answers a narrower question than the
-  # verification it is repeating.
+  # The caller's own prompt and context, which the first verification
+  # also carried, plus what the fix round says it repaired. Without the
+  # second half the run reads a repository that predates the fixes and
+  # reports them as unfixed; without the first it answers a narrower
+  # question than the verification it is repeating.
   node "$IRONBEE_BITBUCKET_HOME/scripts/build-reverify-prompt.js" \
     .ironbee/fix-summary.txt .ironbee/reverify-prompt.txt || true
   if [ -s .ironbee/reverify-prompt.txt ]; then

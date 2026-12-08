@@ -19,14 +19,9 @@
 'use strict';
 
 const fs = require('fs');
-
-/**
- * The API's cap on a job prompt. Mirrored rather than imported — this
- * repository has no dependencies — and deliberately conservative: overshooting
- * it is a 400 at create time, which loses the re-verification entirely rather
- * than degrading it.
- */
-const PROMPT_MAX_CHARS = 4000;
+// The cap, the first verification's: overshooting it here is a 400 at create
+// time too, which loses the re-verification entirely rather than degrading it.
+const { buildVerifyPrompt, platformLength, PROMPT_MAX_CHARS } = require('./build-verify-prompt');
 
 /** Below this, a fix note is too clipped to tell the agent anything useful. */
 const MIN_SUMMARY_CHARS = 200;
@@ -69,8 +64,9 @@ function clip(text, budget) {
 }
 
 /**
- * The caller's own prompt keeps its full length, and the fix note takes what is
- * left. That order is deliberate: the caller's prompt was accepted by the first
+ * The caller's own text, the prompt and the context as the first verification
+ * sent them, keeps its full length, and the fix note takes what is left. That
+ * order is deliberate: the caller's text was accepted by the first
  * verification, so clipping it here would make the second run answer a narrower
  * question than the first — a difference in the verdict that nothing in the
  * report would explain.
@@ -78,16 +74,18 @@ function clip(text, budget) {
  * With no room left the note is dropped rather than squeezed, which is the
  * behaviour the action had before this existed.
  */
-function buildReverifyPrompt({ userPrompt, fixSummary }) {
-  const user = String(userPrompt == null ? '' : userPrompt).trim();
-  const summary = String(fixSummary == null ? '' : fixSummary).trim();
+function buildReverifyPrompt({ userPrompt, userContext, fixSummary }) {
+  const user = buildVerifyPrompt({ userPrompt, userContext }).trim();
+  // The note is ours, so it is put in the platform's unit, LF line ends, before
+  // it is measured and clipped. The caller's text is sent as given.
+  const summary = String(fixSummary == null ? '' : fixSummary).replace(/\r\n/g, '\n').trim();
 
   if (summary.length === 0) {
     return user;
   }
 
   const separator = user.length > 0 ? '\n\n' : '';
-  const budget = PROMPT_MAX_CHARS - user.length - separator.length - HEADER.length - 1;
+  const budget = PROMPT_MAX_CHARS - platformLength(user) - separator.length - HEADER.length - 1;
   if (budget < MIN_SUMMARY_CHARS) {
     return user;
   }
@@ -103,6 +101,7 @@ function main() {
 
   const prompt = buildReverifyPrompt({
     userPrompt: process.env.USER_PROMPT,
+    userContext: process.env.USER_CONTEXT,
     fixSummary,
   });
 

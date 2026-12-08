@@ -491,6 +491,17 @@ test('run.sh: every USER_PROMPT is the configured VERIFICATION_PROMPT', () => {
   }
 });
 
+// The context goes with every prompt: each step that sends one sends it.
+test('run.sh: every step that sends the prompt sends the configured VERIFICATION_CONTEXT', () => {
+  const lines = RUN_SH.split('\n');
+  const prompts = lines.flatMap((line, index) => (/^\s*export USER_PROMPT=/.test(line) ? [index] : []));
+  assert.equal(prompts.length, 3);
+  for (const index of prompts) {
+    assert.equal(lines[index + 1], '  export USER_CONTEXT="$INPUT_VERIFICATION_CONTEXT"', lines[index]);
+  }
+  assert.equal(lines.filter((line) => /USER_CONTEXT=/.test(line)).length, 3);
+});
+
 // The gate is the last step: nothing may run after it but the exit.
 test('run.sh: the gate is the last step', () => {
   const steps = [...RUN_SH.matchAll(/^\s+run_step ([a-z-]+) /gm)].map((match) => match[1]);

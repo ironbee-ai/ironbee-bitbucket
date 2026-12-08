@@ -383,7 +383,8 @@ test('pipe: a private repository, or one not called public, gets the whole histo
 /**
  * Stand-ins for what the pipe installs and calls. npm and npx install nothing;
  * `ironbee install` writes the files the real one does, and `ironbee verify`
- * adds its arguments to STUB_IRONBEE_ARGS; `claude` keeps its
+ * adds its arguments to STUB_IRONBEE_ARGS and the prompt file it names to
+ * STUB_PROMPT_LOG; `claude` keeps its
  * prompt in STUB_PROMPT, writes its session as the CLI does (the main agent's
  * `agents/main/` directory), submits the verdict STUB_VERDICT names (after
  * those STUB_VERDICTS lists, when set), stages STUB_GIT_ADD as an agent might
@@ -404,7 +405,10 @@ function stubBin() {
     'case "$1" in',
     '  --version) echo 0.0.0 ;;',
     '  install) mkdir -p .claude && echo "{}" > .mcp.json && echo "{}" > .claude/settings.json ;;',
-    '  verify) printf "%s\\n" "$*" >> "${STUB_IRONBEE_ARGS:-/dev/null}" ;;',
+    '  verify)',
+    '    printf "%s\\n" "$*" >> "${STUB_IRONBEE_ARGS:-/dev/null}"',
+    '    prev=""; for arg in "$@"; do if [ "$prev" = --prompt-file ]; then cat "$arg" > "${STUB_PROMPT_LOG:-/dev/null}"; fi; prev="$arg"; done',
+    '    ;;',
     'esac',
   ]);
   stub('claude', [
@@ -775,7 +779,7 @@ test('pipe: an API that refuses a call without credentials is a warning, a web a
   for (const status of ['401', '403']) {
     const cli = path.join(tempDir(), 'cli');
     const api = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: status, STUB_IRONBEE_ARGS: cli, APP_HEADERS: '', APP_SECRET_HEADERS: '' });
-    assert.match(api.result.stdout, new RegExp(`WARNING:\\S* https://preview\\.example\\.com answers ${status}\\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them\\.`));
+    assert.match(api.result.stdout, new RegExp(`WARNING:\\S* https://preview\\.example\\.com answers ${status}\\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_CONTEXT how to obtain them\\.`));
     assert.doesNotMatch(api.result.stdout, /deployment protection|Check the deployment is reachable: process completed/);
     assert.match(fs.readFileSync(cli, 'utf8'), /^verify run api --url https:\/\/preview\.example\.com\/? /m);
 
@@ -793,17 +797,17 @@ test('pipe: an API that refuses a call without credentials is a warning, a web a
 test('pipe: an API\'s credentials advice follows the engine and what the check sent', () => {
   const platform = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '401', APP_HEADERS: '', APP_SECRET_HEADERS: '' });
   assert.equal(platform.headers, '');
-  assert.match(platform.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 401\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them\.$/m);
+  assert.match(platform.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 401\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_CONTEXT how to obtain them\.$/m);
 
   const carried = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '403' });
   assert.equal(carried.headers, 'X-Plain: 1\nX-Bypass: s3cret\n');
-  assert.match(carried.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 403 with the headers given\. Check that the credentials in them are valid for this API, or say in VERIFICATION_PROMPT how to obtain them\.$/m);
+  assert.match(carried.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 403 with the headers given\. Check that the credentials in them are valid for this API, or say in VERIFICATION_CONTEXT how to obtain them\.$/m);
   assert.doesNotMatch(carried.result.stdout, /give the platform them in APP_SECRET_HEADERS/);
 
   // Plain headers carry no credentials: the platform's advice stands.
   const plain = protectedDeployment({ VERIFICATION_MODE: 'platform', VERIFICATION_TYPE: 'api', STUB_STATUS: '401', APP_SECRET_HEADERS: '' });
   assert.equal(plain.headers, 'X-Plain: 1\n');
-  assert.match(plain.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 401\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_PROMPT how to obtain them\.$/m);
+  assert.match(plain.result.stdout, /WARNING:\S* https:\/\/preview\.example\.com answers 401\. If the API needs credentials, give the platform them in APP_SECRET_HEADERS, or say in VERIFICATION_CONTEXT how to obtain them\.$/m);
   assert.doesNotMatch(plain.result.stdout, /with the headers given/);
 
   // The variables name headers, but the local check sends none: the advice
@@ -812,9 +816,91 @@ test('pipe: an API\'s credentials advice follows the engine and what the check s
   const local = protectedDeployment({ VERIFICATION_MODE: 'local', ANTHROPIC_API_KEY: 'sk-test', VERIFICATION_TYPE: 'api', STUB_STATUS: '403' });
   assert.equal(local.headers, '');
   const advice = local.result.stdout.split('\n').find((line) => line.includes('answers 403'));
-  assert.match(advice, /WARNING:\S* https:\/\/preview\.example\.com answers 403\. If the API needs credentials, say in VERIFICATION_PROMPT how the agent obtains them\.$/);
+  assert.match(advice, /WARNING:\S* https:\/\/preview\.example\.com answers 403\. If the API needs credentials, say in VERIFICATION_CONTEXT how the agent obtains them\.$/);
   assert.doesNotMatch(advice, /APP_SECRET_HEADERS|APP_HEADERS|platform/);
   assert.doesNotMatch(local.result.stdout, /deployment protection|Check the deployment is reachable: process completed/);
+});
+
+// ─── The context about the environment ───────────────────────────────────────
+
+const CONTEXT = 'Sign in as demo@example.com with the password in the login hint.\nPayments are switched off here.';
+
+/** A local run's prompt, its own directory and commit named alike so two runs' prompts compare. */
+function localPromptOf(env) {
+  const dir = gitRepo();
+  const sha = head(dir);
+  const { result, prompt } = localPipe(dir, env);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return prompt.split(dir).join('<dir>').split(sha).join('<sha>');
+}
+
+// One local session verifies, fixes and verifies again, so the context in its
+// prompt reaches the re-verification too.
+test('pipe: a local run carries the context in a section of its own, with the prompt or without', () => {
+  const prompted = localPromptOf({ VERIFICATION_PROMPT: 'Focus on the checkout', VERIFICATION_CONTEXT: CONTEXT });
+  assert.match(prompted, new RegExp(`\n## Environment under test\n${CONTEXT}\n\n## Evidence\n`));
+  assert.match(prompted, /\n## Additional Instructions\nFocus on the checkout\n\n## Task\n/);
+
+  const alone = localPromptOf({ VERIFICATION_CONTEXT: CONTEXT });
+  assert.match(alone, new RegExp(`\n## Environment under test\n${CONTEXT}\n`));
+  assert.doesNotMatch(alone, /Additional Instructions/);
+
+  // Trimmed, as the platform's text is.
+  assert.equal(localPromptOf({ VERIFICATION_CONTEXT: `\n  ${CONTEXT} \n\n` }), alone);
+});
+
+test('pipe: an empty context adds nothing to a local run\'s prompt', () => {
+  const before = localPromptOf({ VERIFICATION_PROMPT: 'Focus on the checkout' });
+  for (const context of ['', ' \n ']) {
+    assert.equal(localPromptOf({ VERIFICATION_PROMPT: 'Focus on the checkout', VERIFICATION_CONTEXT: context }), before);
+  }
+  assert.doesNotMatch(before, /Environment under test/);
+});
+
+/** A platform run on a deployed URL: the CLI's arguments, the prompt file they name, and the result. */
+function platformPromptOf(env) {
+  const scratch = tempDir();
+  const args = path.join(scratch, 'args');
+  const log = path.join(scratch, 'prompt');
+  const { result } = protectedDeployment({
+    VERIFICATION_MODE: 'platform', STUB_STATUS: '200', STUB_IRONBEE_ARGS: args, STUB_PROMPT_LOG: log, ...env,
+  });
+  return {
+    result,
+    args: fs.existsSync(args) ? fs.readFileSync(args, 'utf8') : '',
+    prompt: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : null,
+  };
+}
+
+test('pipe: a platform run sends the context after the prompt, under its own heading, or alone', () => {
+  const prompted = platformPromptOf({ VERIFICATION_PROMPT: 'Focus on the checkout', VERIFICATION_CONTEXT: CONTEXT });
+  assert.equal(prompted.prompt, `Focus on the checkout\n\nAbout the environment under test:\n${CONTEXT}\n`);
+  assert.match(prompted.args, /^verify run web .* --prompt-file \.ironbee\/prompt\.txt/m);
+
+  const alone = platformPromptOf({ VERIFICATION_CONTEXT: CONTEXT });
+  assert.equal(alone.prompt, `About the environment under test:\n${CONTEXT}\n`);
+});
+
+test('pipe: an empty context sends a platform run\'s prompt as before, and no prompt without one', () => {
+  for (const context of ['', ' \n ']) {
+    const prompted = platformPromptOf({ VERIFICATION_PROMPT: '  Focus on the checkout\n', VERIFICATION_CONTEXT: context });
+    assert.equal(prompted.prompt, '  Focus on the checkout\n\n');
+
+    const none = platformPromptOf({ VERIFICATION_CONTEXT: context });
+    assert.equal(none.prompt, null);
+    assert.match(none.args, /^verify run web /m);
+    assert.doesNotMatch(none.args, /--prompt-file/);
+  }
+});
+
+// The platform would refuse the text at create: the run stops before the CLI,
+// naming the context.
+test('pipe: a prompt and context over the platform\'s cap stop the run before the CLI', () => {
+  const run = platformPromptOf({ VERIFICATION_PROMPT: 'p'.repeat(3500), VERIFICATION_CONTEXT: CONTEXT.repeat(10) });
+  assert.equal(run.result.status, 1);
+  assert.match(run.result.stdout, /ERROR:\x1b\[0m the prompt and VERIFICATION_CONTEXT together come to \d+ characters, and the platform takes at most 4000: shorten either/);
+  assert.equal(run.args, '');
+  assert.equal(run.prompt, null);
 });
 
 // ─── An application that dies while starting ─────────────────────────────────
