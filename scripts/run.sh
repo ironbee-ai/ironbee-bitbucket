@@ -213,10 +213,13 @@ write_output_variables() {
 # The start command in the background, its log appended to. Job control is on
 # for this one command, so it leads a process group of its own and the restart
 # and the stop end it whole, children included. Stdin is /dev/null, as a
-# background command's is without job control.
+# background command's is without job control. Its exit status goes to
+# .ironbee/app.exit, which tells the verification an application that died
+# while starting from one that was handed off.
 start_app_process() {
+  rm -f .ironbee/app.exit
   set -m
-  nohup bash -c "$APP_START_COMMAND" < /dev/null >> .ironbee/artifacts/app.log 2>&1 &
+  nohup bash -c 'bash -c "$1"; echo "$?" > .ironbee/app.exit' bash "$APP_START_COMMAND" < /dev/null >> .ironbee/artifacts/app.log 2>&1 &
   echo $! > .ironbee/app.pid
   set +m
 }
@@ -271,7 +274,7 @@ restart_app() {
   # the old code.
   if [ -n "$APP_RESTART_COMMAND" ]; then
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
+      stop_app_process "$pid"
       sleep 2
     fi
     echo "Restarting the application with APP_RESTART_COMMAND"
@@ -1066,6 +1069,8 @@ step_platform_verify() {
   export INPUT_APP_SECRET_HEADERS
   # The CLI's target word, `web` or `api`, checked by the plan.
   export VERIFICATION_TYPE="$PLAN_verification_type"
+  # A tunnel target's port: the application the step before started.
+  export APP_PORT="$PLAN_target_port"
 
   mkdir -p .ironbee/artifacts
 
@@ -1104,8 +1109,15 @@ step_platform_verify() {
     ARGS+=("--prompt-file" ".ironbee/prompt.txt")
   fi
 
+  # The application this pipe started is watched while the CLI waits for its
+  # port, and one that exits with an error first ends the wait.
   set +e
-  ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
+  if [ -n "$APP_PORT" ]; then
+    node "$IRONBEE_BITBUCKET_HOME/scripts/watch-app.js" --port "$APP_PORT" --output .ironbee/raw-output.txt \
+      -- ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}"
+  else
+    ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
+  fi
   EXIT_CODE=$?
   set -e
 
@@ -1346,6 +1358,7 @@ step_platform_reverify() {
   export IRONBEE_COLLECTOR_URL="$PLAN_collector_url"
   export USER_PROMPT="$INPUT_VERIFICATION_PROMPT"
   export VERIFICATION_TYPE="$PLAN_verification_type"
+  export APP_PORT="$PLAN_target_port"
 
   if [ -n "$API_URL_OVERRIDE" ]; then
     export IRONBEE_API_URL="$API_URL_OVERRIDE"
@@ -1353,6 +1366,12 @@ step_platform_reverify() {
 
   # The running application is the pre-fix code, and is replaced first.
   restart_app
+  # The pipe's own restart starts it as the first start did, and is watched
+  # the same way; an APP_RESTART_COMMAND has run to completion.
+  WATCH_PORT=''
+  if [ -z "$APP_RESTART_COMMAND" ]; then
+    WATCH_PORT="$APP_PORT"
+  fi
 
   ARGS=()
   while IFS= read -r line; do
@@ -1382,7 +1401,12 @@ step_platform_reverify() {
   fi
 
   set +e
-  ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
+  if [ -n "$WATCH_PORT" ]; then
+    node "$IRONBEE_BITBUCKET_HOME/scripts/watch-app.js" --port "$WATCH_PORT" --output .ironbee/raw-output.txt \
+      -- ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}"
+  else
+    ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
+  fi
   EXIT_CODE=$?
   set -e
 

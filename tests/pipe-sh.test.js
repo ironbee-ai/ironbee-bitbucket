@@ -816,3 +816,76 @@ test('pipe: an API\'s credentials advice follows the engine and what the check s
   assert.doesNotMatch(advice, /APP_SECRET_HEADERS|APP_HEADERS|platform/);
   assert.doesNotMatch(local.result.stdout, /deployment protection|Check the deployment is reachable: process completed/);
 });
+
+// ─── An application that dies while starting ─────────────────────────────────
+
+/** A loopback port nothing listens on. */
+function closedPort() {
+  return Number(execFileSync(process.execPath, ['-e',
+    "const s = require('net').createServer().listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); });",
+  ], { encoding: 'utf8' }).trim());
+}
+
+/**
+ * A stub `ironbee` whose `verify` waits for the application: SIGTERM ends it
+ * with 2, and left alone it prints a passing job after `seconds`. It notes a
+ * SIGTERM. Anything else is the version.
+ */
+function waitingIronbee(seconds) {
+  const bin = tempDir();
+  const notes = path.join(bin, 'notes');
+  fs.writeFileSync(path.join(bin, 'ironbee'), [
+    '#!/usr/bin/env bash',
+    'if [ "$1" != verify ]; then echo 0.0.0; exit 0; fi',
+    `trap 'kill "$SLEEPER" 2>/dev/null; echo signalled >> "${notes}"; exit 2' TERM`,
+    `sleep ${String(seconds)} > /dev/null 2>&1 &`,
+    'SLEEPER=$!',
+    'wait "$SLEEPER"',
+    'printf \'{"id":"j1","status":"completed","result":{"status":"pass"}}\\n\'',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return { bin, notes: () => (fs.existsSync(notes) ? fs.readFileSync(notes, 'utf8') : '') };
+}
+
+/** A platform push on a tunnel target whose start command is `start`, the CLI waiting `seconds`. */
+function tunnelPipe(start, seconds) {
+  const cli = waitingIronbee(seconds);
+  const port = closedPort();
+  const dir = gitRepo();
+  const started = Date.now();
+  const result = runPipe(dir, {
+    PATH: [cli.bin, stubBin(), process.env.PATH].join(path.delimiter),
+    VERIFICATION_MODE: 'platform',
+    IRONBEE_API_KEY: 'ib-key',
+    APP_START_COMMAND: start,
+    APP_PORT: String(port),
+  });
+  return {
+    result,
+    port,
+    seconds: (Date.now() - started) / 1000,
+    job: fs.readFileSync(path.join(dir, '.ironbee', 'artifacts', 'job.json'), 'utf8'),
+    notes: cli.notes(),
+  };
+}
+
+test('pipe: an application that exits with an error before its port opens ends the run, its log in the step log', () => {
+  const run = tunnelPipe('sleep 1; echo "Error: Cannot find module \'express\'"; exit 1', 60);
+  assert.equal(run.result.status, 1, run.result.stdout + run.result.stderr);
+  assert.ok(run.seconds < 30, `took ${String(run.seconds)}s`);
+  const why = `the application exited with status 1 before port ${String(run.port)} accepted a connection, so the run stopped waiting for it`;
+  assert.ok(run.result.stdout.includes(`ERROR:\x1b[0m ${why}. The last lines of its log (app.log):\nError: Cannot find module 'express'\n`), run.result.stdout);
+  assert.deepEqual(JSON.parse(run.job), { error: { message: why } });
+  // The pipe's own read of it, and the gate.
+  assert.ok(run.result.stdout.includes(`verification did not produce a job — ${why}`), run.result.stdout);
+  assert.match(run.result.stdout, /verification did not pass \(exit 2\)/);
+  assert.equal(run.notes, 'signalled\n');
+});
+
+test('pipe: a start command that hands the application off leaves the wait to the CLI', () => {
+  const run = tunnelPipe('echo "Container shop-web-1  Started"', 2);
+  assert.equal(run.result.status, 0, run.result.stdout + run.result.stderr);
+  assert.doesNotMatch(run.result.stdout, /the application exited/);
+  assert.equal(run.notes, '');
+  assert.equal(JSON.parse(run.job).id, 'j1');
+});
