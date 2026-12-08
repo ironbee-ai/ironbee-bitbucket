@@ -87,6 +87,8 @@ scripts/
   gate.js                   # whether the run passes
   annotations.js            # ERROR: / WARNING: / NOTICE: and headers, for Bitbucket
   forward-port.js           # 127.0.0.1:<port> -> <host>:<port>, once the upstream answers
+  watch-app.js              # runs the CLI while it waits for the application this pipe
+                            #   started, and ends the wait when that exits with an error first
   bitbucket-api.js          # the title, the report comment and the fix PR, through the REST API
 tests/
   *.test.js                 # node --test, no dependencies
@@ -185,6 +187,7 @@ read, and the step's output variables when it declares them:
 - IronBee API key never written to `.ironbee/config.json`; provided as `IRONBEE_API_KEY` env on the `ironbee install` and `claude` steps
 - `BITBUCKET_OAUTH_TOKEN` reaches node through the environment and git through the credential helper; it is never on a command line and never printed
 - The pipe performs the commit and the push; the agent only edits files
+- `APP_START_COMMAND` runs under a shell that writes its exit status to `.ironbee/app.exit` (`start_app_process`). While the CLI waits for a tunnel target's port, `watch-app.js` runs it and reads that file: a non-zero status with the port found closed by every look for five seconds from the first that saw it is an application that died while starting (what it started can open the port just after it ends: a container's published port, the bridge of item 10), so the CLI gets one SIGTERM (a job it already created is cancelled, not orphaned), the end of `app.log` is printed as an error, and an empty CLI output becomes a failure envelope with the reason, which `read-job.js` and the report read. A status of 0 is a hand-off (`docker compose up -d`, a process manager) and the wait goes on as before. Watching ends at the port's first connection. The restart before a re-verification is watched the same way when it is the pipe's own; an `APP_RESTART_COMMAND` is run to completion and not watched
 - The last step in `run.sh` is the gate that exits with the verification's result. Nothing may be added after it but the exit. It passes on a `pass` verdict, and on `not_applicable` only in a run that applied no fix (`FIX_APPLIED`: fixing on in the plan, and the platform fix step's or the local engine's `fixed`, as the outcome steps count a fix): after a fix it fails, since the fix went unverified. On the platform engine the CLI exits 1 for `not_applicable` on purpose, so exit 1 with that verdict passes under the same rule, with a notice that nothing was verified; any other non-zero exit fails, as does exit 1 with any other verdict. The commit and the fix PR steps keep a fix only when the verification after it passed (`JOB_REVERIFIED_verdict` `pass` on the platform, the local `VERDICT_status` `pass` in the pipe), except on a deployed URL, where none can run and the fix lands as before. The report says "Nothing was verified" under a `not_applicable` badge, with the verdict's reason
 
 ## Releasing

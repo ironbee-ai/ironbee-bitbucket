@@ -312,7 +312,25 @@ test('run.sh: the application is started and stopped through the process-group h
   assert.doesNotMatch(stepBody('step_stop_app'), /^\s+kill [^\n]*app\.pid/m);
   const restart = stepBody('restart_app');
   assert.doesNotMatch(restart.slice(restart.indexOf('# Whether this action\'s own restart can work at all.')), /^\s+kill "\$pid"/m);
-  assert.equal((RUN_SH.match(/nohup bash -c "\$APP_START_COMMAND"/g) || []).length, 1);
+  assert.equal((RUN_SH.match(/nohup bash -c 'bash -c "\$1"; echo "\$\?" > \.ironbee\/app\.exit' bash "\$APP_START_COMMAND" /g) || []).length, 1);
+  // A restart command runs once the whole group the pipe started is stopped.
+  assert.doesNotMatch(restart, /^\s+kill "\$pid"/m);
+});
+
+// Both CLI calls run under watch-app.js for an application this pipe started:
+// the first start always, the restart only when it is the pipe's own.
+test('run.sh: the CLI runs under watch-app.js only for the application this pipe started', () => {
+  const watched = (port) => new RegExp(`if \\[ -n "\\$${port}" \\]; then\\n\\s+node "\\$IRONBEE_BITBUCKET_HOME/scripts/watch-app\\.js" --port "\\$${port}" --output \\.ironbee/raw-output\\.txt \\\\\\n\\s+-- ironbee verify run "\\$VERIFICATION_TYPE" "\\$\\{ARGS\\[@\\]\\}"\\n\\s+else\\n\\s+ironbee verify run "\\$VERIFICATION_TYPE" "\\$\\{ARGS\\[@\\]\\}" > \\.ironbee/raw-output\\.txt\\n\\s+fi\\n\\s+EXIT_CODE=\\$\\?`);
+  const verify = stepBody('step_platform_verify');
+  // The port reaches the step's script alone: exported, it would reach the
+  // restarted application too, as a name it may well read.
+  assert.match(verify, /\n\s+WATCH_PORT="\$PLAN_target_port"\n\s+set \+e\n/);
+  assert.match(verify, watched('WATCH_PORT'));
+  assert.doesNotMatch(verify, /export [A-Z_]*PORT=/);
+  const reverify = stepBody('step_platform_reverify');
+  assert.match(reverify, /restart_app\n(\s+#[^\n]*\n)*\s+WATCH_PORT=''\n\s+if \[ -z "\$APP_RESTART_COMMAND" \]; then\n\s+WATCH_PORT="\$PLAN_target_port"\n\s+fi\n/);
+  assert.match(reverify, watched('WATCH_PORT'));
+  assert.doesNotMatch(reverify, /export [A-Z_]*PORT=/);
 });
 
 // A push measures from where it left its destination branch, read in the plan

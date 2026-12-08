@@ -213,10 +213,13 @@ write_output_variables() {
 # The start command in the background, its log appended to. Job control is on
 # for this one command, so it leads a process group of its own and the restart
 # and the stop end it whole, children included. Stdin is /dev/null, as a
-# background command's is without job control.
+# background command's is without job control. Its exit status goes to
+# .ironbee/app.exit, which tells the verification an application that died
+# while starting from one that was handed off.
 start_app_process() {
+  rm -f .ironbee/app.exit
   set -m
-  nohup bash -c "$APP_START_COMMAND" < /dev/null >> .ironbee/artifacts/app.log 2>&1 &
+  nohup bash -c 'bash -c "$1"; echo "$?" > .ironbee/app.exit' bash "$APP_START_COMMAND" < /dev/null >> .ironbee/artifacts/app.log 2>&1 &
   echo $! > .ironbee/app.pid
   set +m
 }
@@ -271,7 +274,7 @@ restart_app() {
   # the old code.
   if [ -n "$APP_RESTART_COMMAND" ]; then
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
+      stop_app_process "$pid"
       sleep 2
     fi
     echo "Restarting the application with APP_RESTART_COMMAND"
@@ -1104,8 +1107,18 @@ step_platform_verify() {
     ARGS+=("--prompt-file" ".ironbee/prompt.txt")
   fi
 
+  # The application this pipe started is watched while the CLI waits for its
+  # port, and one that exits with an error first ends the wait.
+  # A tunnel target's port, held in a plain variable so that no other
+  # process's environment gets it.
+  WATCH_PORT="$PLAN_target_port"
   set +e
-  ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
+  if [ -n "$WATCH_PORT" ]; then
+    node "$IRONBEE_BITBUCKET_HOME/scripts/watch-app.js" --port "$WATCH_PORT" --output .ironbee/raw-output.txt \
+      -- ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}"
+  else
+    ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
+  fi
   EXIT_CODE=$?
   set -e
 
@@ -1353,6 +1366,13 @@ step_platform_reverify() {
 
   # The running application is the pre-fix code, and is replaced first.
   restart_app
+  # The pipe's own restart starts the application as the first start did,
+  # and is watched the same way; an APP_RESTART_COMMAND has run to completion.
+  # Set after the restart, so the application never sees it.
+  WATCH_PORT=''
+  if [ -z "$APP_RESTART_COMMAND" ]; then
+    WATCH_PORT="$PLAN_target_port"
+  fi
 
   ARGS=()
   while IFS= read -r line; do
@@ -1382,7 +1402,12 @@ step_platform_reverify() {
   fi
 
   set +e
-  ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
+  if [ -n "$WATCH_PORT" ]; then
+    node "$IRONBEE_BITBUCKET_HOME/scripts/watch-app.js" --port "$WATCH_PORT" --output .ironbee/raw-output.txt \
+      -- ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}"
+  else
+    ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
+  fi
   EXIT_CODE=$?
   set -e
 

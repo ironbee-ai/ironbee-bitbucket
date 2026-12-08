@@ -272,6 +272,130 @@ test('restart: a build that fails on the fixed code fails the restart, and start
   assert.match(printed, /code=1\nnothing-started\n$/);
 });
 
+// A restart command takes the port the pipe's application holds, so that
+// application stops whole first, what it spawned included.
+test('restart: a restart command runs once the process group the pipe started is stopped whole', () => {
+  const dir = tempDir();
+  const printed = bash(`
+    cd "${dir}"; mkdir -p .ironbee/artifacts
+    APP_START_COMMAND='sleep 30 & echo $! > child.pid; wait'
+    ( set -eo pipefail; start_app_process )
+    for i in 1 2 3 4 5 6 7 8 9 10; do [ -s child.pid ] && break; sleep 0.2; done
+    CHILD="$(cat child.pid)"; [ -n "$CHILD" ] || exit 9
+    APP_RESTART_COMMAND='echo restart >> order'
+    restart_app >/dev/null; echo "code=$?"
+    if kill -0 "$CHILD" 2>/dev/null; then echo child=up; kill "$CHILD"; else echo child=stopped; fi
+    cat order
+  `);
+  assert.equal(printed, 'code=0\nchild=stopped\nrestart\n');
+});
+
+// ─── An application that dies while starting ─────────────────────────────────
+
+const WATCH = require('../scripts/watch-app.js');
+
+test('start: the start command\'s exit status lands where watch-app.js reads it', () => {
+  assert.equal(WATCH.EXIT_FILE, '.ironbee/app.exit');
+  assert.equal(WATCH.LOG_FILE, '.ironbee/artifacts/app.log');
+  for (const [command, status, logged] of [['echo build failed; exit 3', '3', 'build failed'], ['echo handed off', '0', 'handed off']]) {
+    const dir = tempDir();
+    const printed = bash(`
+      cd "${dir}"; mkdir -p .ironbee/artifacts; echo 9 > .ironbee/app.exit
+      APP_START_COMMAND='${command}'
+      ( set -eo pipefail; start_app_process )
+      for i in $(seq 50); do s="$(cat .ironbee/app.exit 2>/dev/null)"; [ -n "$s" ] && [ "$s" != 9 ] && break; sleep 0.1; done
+      cat .ironbee/app.exit .ironbee/artifacts/app.log
+    `);
+    assert.equal(printed, `${status}\n${logged}\n`, command);
+  }
+});
+
+/** A loopback port nothing listens on. */
+function closedPort() {
+  return Number(execFileSync(process.execPath, ['-e',
+    "const s = require('net').createServer().listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); });",
+  ], { encoding: 'utf8' }).trim());
+}
+
+/**
+ * A stub `ironbee` whose `verify` waits for the application: SIGTERM ends it
+ * with 2, and left alone it prints a passing job after `seconds`. It notes a
+ * SIGTERM. Anything else is the version.
+ */
+function waitingIronbee(seconds) {
+  const bin = tempDir();
+  const notes = path.join(bin, 'notes');
+  fs.writeFileSync(path.join(bin, 'ironbee'), [
+    '#!/usr/bin/env bash',
+    'if [ "$1" != verify ]; then echo 0.0.0; exit 0; fi',
+    `trap 'kill "$SLEEPER" 2>/dev/null; echo signalled >> "${notes}"; exit 2' TERM`,
+    `sleep ${String(seconds)} > /dev/null 2>&1 &`,
+    'SLEEPER=$!',
+    'wait "$SLEEPER"',
+    'printf \'{"id":"j1","status":"completed","result":{"status":"pass"}}\\n\'',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return { bin, notes: () => (fs.existsSync(notes) ? fs.readFileSync(notes, 'utf8') : '') };
+}
+
+/**
+ * The re-verification step alone, its function read out of run.sh (sourcing
+ * defines the helpers only), what the first start left an exit status of 1.
+ */
+function reverify({ restart, start, seconds, env = {} }) {
+  const dir = tempDir();
+  const cli = waitingIronbee(seconds);
+  const port = closedPort();
+  const result = spawnSync('bash', ['-c', `
+    source "${RUN_SH}"
+    eval "$(sed -n '/^step_platform_reverify() {$/,/^}$/p' "${RUN_SH}")"
+    cd "${dir}"; mkdir -p .ironbee/artifacts; echo 1 > .ironbee/app.exit
+    IRONBEE_BITBUCKET_HOME="${ROOT}"; IRONBEE_STATE="$PWD/.ironbee"; STEP_FAILED=''
+    PLAN_cli_args=$'--port\\n${String(port)}\\n--json'; PLAN_target_port='${String(port)}'; PLAN_verification_type=web
+    INPUT_APP_RESTART_COMMAND="$RESTART"; INPUT_APP_START_COMMAND="$START"; INPUT_APP_BUILD_COMMAND=''
+    run_step platform-reverify "Re-verify after the fix" step_platform_reverify
+    echo "code=$PLATFORM_REVERIFY_exit_code"
+  `], { encoding: 'utf8', env: { PATH: `${cli.bin}${path.delimiter}${process.env.PATH}`, RESTART: restart, START: start, ...env } });
+  return { dir, stdout: result.stdout, notes: cli.notes(), job: fs.readFileSync(path.join(dir, '.ironbee', 'artifacts', 'job.json'), 'utf8') };
+}
+
+test('reverify: the pipe\'s own restart is watched as the first start was', () => {
+  const run = reverify({ restart: '', start: 'sleep 1; echo crashed at boot; exit 4', seconds: 30 });
+  assert.match(run.stdout, /ERROR:\x1b\[0m the application exited with status 4 before port \d+ accepted a connection, so the run stopped waiting for it\. The last lines of its log \(app\.log\):\ncrashed at boot\n/);
+  assert.match(run.stdout, /^code=2$/m);
+  assert.equal(run.notes, 'signalled\n');
+  assert.match(run.job, /^\{"error":\{"message":"the application exited with status 4 /);
+});
+
+// The restarted application sees the job's environment as the first start did:
+// a port variable of its own left as it was, and one named as the watch's is
+// too, which it would not be were the watch's set before the restart.
+test('reverify: the restarted application gets no port of the pipe\'s', () => {
+  const run = reverify({
+    restart: '',
+    start: 'env > app-env.tmp && mv app-env.tmp app-env.txt; sleep 30',
+    seconds: 2,
+    env: { APP_PORT: '8081', WATCH_PORT: 'the job\'s own' },
+  });
+  try {
+    const seen = fs.readFileSync(path.join(run.dir, 'app-env.txt'), 'utf8');
+    assert.match(seen, /^APP_PORT=8081$/m);
+    assert.match(seen, /^WATCH_PORT=the job's own$/m);
+  } finally {
+    spawnSync('bash', ['-c', `kill -- -"$(cat '${path.join(run.dir, '.ironbee', 'app.pid')}')"`]);
+  }
+});
+
+// A restart command runs to completion and starts nothing this pipe watches:
+// the status left from the first start says nothing about what it restarted.
+test('reverify: an APP_RESTART_COMMAND is not watched', () => {
+  const run = reverify({ restart: 'echo restarted', start: 'exit 1', seconds: 2 });
+  assert.doesNotMatch(run.stdout, /the application exited/);
+  assert.match(run.stdout, /^code=0$/m);
+  assert.equal(run.notes, '');
+  assert.equal(JSON.parse(run.job).id, 'j1');
+});
+
 // ─── The Bitbucket context ───────────────────────────────────────────────────
 
 // Bitbucket names no event. A pull request pipeline has its pull request, and
