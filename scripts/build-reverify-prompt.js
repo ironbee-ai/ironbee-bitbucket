@@ -76,7 +76,9 @@ function clip(text, budget) {
  */
 function buildReverifyPrompt({ userPrompt, userContext, fixSummary }) {
   const user = buildVerifyPrompt({ userPrompt, userContext }).trim();
-  const summary = String(fixSummary == null ? '' : fixSummary).trim();
+  // The note is ours, so it is put in the platform's unit, LF line ends, before
+  // it is measured and clipped. The caller's text is sent as given.
+  const summary = String(fixSummary == null ? '' : fixSummary).replace(/\r\n/g, '\n').trim();
 
   if (summary.length === 0) {
     return user;

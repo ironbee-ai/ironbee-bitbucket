@@ -125,3 +125,14 @@ test('reverify: the caller text is counted as the platform counts it', () => {
   assert.match(prompt, /Fixed the discount check\.$/);
   assert.ok(platformLength(prompt) <= PROMPT_MAX_CHARS);
 });
+
+test('reverify: the fix note is measured as the platform measures it', () => {
+  // Counted with its CR characters, this note would be clipped.
+  const fixSummary = 'a line of the fix\r\n'.repeat(190);
+
+  const prompt = buildReverifyPrompt({ userPrompt: '', fixSummary });
+
+  assert.doesNotMatch(prompt, /truncated/);
+  assert.match(prompt, /a line of the fix$/);
+  assert.ok(platformLength(prompt) <= PROMPT_MAX_CHARS);
+});
