@@ -617,6 +617,43 @@ test('re-verification: the CLI gets the same target word', () => {
   assert.match(fs.readFileSync(path.join(dir, '.ironbee', 'raw-output.txt'), 'utf8'), /^argv=verify run api --port 3000 --json$/m);
 });
 
+/** The re-verification step alone, after a fix round that wrote its account, and the prompt file it handed the CLI. */
+function reverifyPromptOf(prompt, context) {
+  const dir = tempDir();
+  fs.mkdirSync(path.join(dir, '.ironbee', 'artifacts'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.ironbee', 'fix-summary.txt'), 'Fixed the discount check.\n');
+  const bin = tempDir();
+  const log = path.join(bin, 'prompt');
+  fs.writeFileSync(path.join(bin, 'ironbee'), [
+    '#!/usr/bin/env bash',
+    `prev=""; for arg in "$@"; do if [ "$prev" = --prompt-file ]; then cat "$arg" > "${log}"; fi; prev="$arg"; done`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const result = runStepFunction('step_platform_reverify', {
+    PLAN_cli_args: '--json',
+    PLAN_verification_type: 'web',
+    INPUT_APP_SECRET_HEADERS: '',
+    INPUT_APP_RESTART_COMMAND: 'true',
+    INPUT_VERIFICATION_PROMPT: prompt,
+    INPUT_VERIFICATION_CONTEXT: context,
+  }, dir, { PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return fs.readFileSync(log, 'utf8');
+}
+
+test('re-verification: the context goes with it, then the fix round\'s account', () => {
+  const context = 'Sign in as demo@example.com with the password in the login hint.';
+  const prompted = reverifyPromptOf('Focus on the checkout', context);
+  assert.equal(prompted.indexOf(`Focus on the checkout\n\nAbout the environment under test:\n${context}\n\nFixes have already been applied`), 0);
+  assert.match(prompted, /\nFixed the discount check\.\n$/);
+
+  assert.equal(reverifyPromptOf('', context).indexOf(`About the environment under test:\n${context}\n\nFixes have already been applied`), 0);
+
+  const plain = reverifyPromptOf('Focus on the checkout', '');
+  assert.match(plain, /^Focus on the checkout\n\nFixes have already been applied/);
+  assert.doesNotMatch(plain, /environment under test/);
+});
+
 /** The configuration the local engine writes, for `vars`. */
 function localConfig(vars) {
   const dir = tempDir();

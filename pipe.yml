@@ -86,6 +86,8 @@ variables:
     default: 'web'
   - name: VERIFICATION_PROMPT
     default: ''
+  - name: VERIFICATION_CONTEXT
+    default: ''
   - name: VERIFICATION_AUTO
     default: 'true'
   - name: VERIFICATION_APPLY_FIX

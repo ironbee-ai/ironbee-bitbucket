@@ -60,9 +60,9 @@ pipe, and both run in either mode.
 - **A deployed API that answers 401 or 403** to the pipe's first request is a
   warning, not a refusal: an API that needs credentials says so, where a web
   application would be showing a login page. On the platform, give the run the
-  credentials in `APP_SECRET_HEADERS`, or say in `VERIFICATION_PROMPT` how to
+  credentials in `APP_SECRET_HEADERS`, or say in `VERIFICATION_CONTEXT` how to
   obtain them. In the pipe the headers do nothing, so say it in
-  `VERIFICATION_PROMPT`. A request that carried `APP_SECRET_HEADERS` and was
+  `VERIFICATION_CONTEXT`. A request that carried `APP_SECRET_HEADERS` and was
   still refused is told to check that the credentials in them are valid for
   this API.
 
@@ -317,6 +317,29 @@ An application started this way runs inside the pipe's own container, so `localh
     CLAUDE_CODE_MAX_TURNS: '30'
 ```
 
+### Notes about the environment
+
+`VERIFICATION_PROMPT` says what to check. `VERIFICATION_CONTEXT` says what the
+environment under test is like, and is sent with every run: beside
+`VERIFICATION_PROMPT`, and on its own when there is no prompt, in platform and
+local mode, in the first verification and in the re-verification after a fix.
+Put there what every run needs to know, such as how to sign in, so it stays when
+the prompt changes to narrow a run's focus:
+
+```yaml
+- pipe: docker://ghcr.io/ironbee-ai/ironbee-bitbucket:v1
+  variables:
+    IRONBEE_API_KEY: $IRONBEE_API_KEY
+    VERIFICATION_PROMPT: Focus on the checkout flow and payment form validation
+    VERIFICATION_CONTEXT: Sign in as demo@example.com with the password shown on the login page. Payments run against the sandbox, and email sending is switched off.
+```
+
+On the platform the two are sent as one text, the context under its own heading
+after the prompt, and the platform takes up to 4,000 characters of it: a prompt
+and a context that together pass that stop the run before the platform is asked,
+with an error that says so. In the pipe the context is a section of its own in
+the agent's prompt. Empty, the default, sends exactly what a run sent before.
+
 ### With OAuth Token
 
 Add `CLAUDE_CODE_OAUTH_TOKEN` as a secured repository variable instead of `ANTHROPIC_API_KEY`, and pass it: `CLAUDE_CODE_OAUTH_TOKEN: $CLAUDE_CODE_OAUTH_TOKEN`.
@@ -403,6 +426,7 @@ For any IronBee CLI setting not exposed as a dedicated variable, pass a JSON obj
 | **What to verify, and what to do about it** | | | |
 | `VERIFICATION_TYPE` | No | `web` | `web` verifies a web application in a browser, `api` an API by calling it (HTTP, GraphQL, gRPC, WebSocket). Both modes take either. In the pipe `api` turns the backend DevTools on and the browser off, and installs no browser. See [A web application or an API](#a-web-application-or-an-api) |
 | `VERIFICATION_PROMPT` | No | | Additional instructions for the verification agent. Reaches whichever engine runs |
+| `VERIFICATION_CONTEXT` | No | | Notes about the environment under test that every run needs, such as how to sign in or what is switched off. Sent beside `VERIFICATION_PROMPT`, or on its own when that is empty, in every verification and re-verification. Reaches whichever engine runs. See [Notes about the environment](#notes-about-the-environment) |
 | `VERIFICATION_AUTO` | No | `true` | Off means only a manual pipeline verifies anything; a push or a pull request does nothing. It cannot save what runs before the pipe; the pipeline's start conditions do that — see [Turning Automatic Verification Off](#turning-automatic-verification-off) |
 | `VERIFICATION_APPLY_FIX` | No | `true` | Apply fixes for the issues a failing verification reports. Needs an Anthropic credential; without one the run verifies and reports only |
 | **Application under test** | | | |
@@ -481,7 +505,7 @@ A new push, a new pipeline or the re-verification after a fix does not pile up r
 
 One fix round per run, and a re-verification only where it can mean something.
 
-A **tunnelled** target is re-verified: the application is restarted with the fixed code and a second verification runs. A **deployed URL** is not — the deployment still serves the code that was deployed, so a second run would verify the same bytes and report a result unrelated to the fix. There the loop closes when the fix is deployed and the pipeline runs again.
+A **tunnelled** target is re-verified: the application is restarted with the fixed code and a second verification runs, with the same prompt and `VERIFICATION_CONTEXT` as the first. A **deployed URL** is not — the deployment still serves the code that was deployed, so a second run would verify the same bytes and report a result unrelated to the fix. There the loop closes when the fix is deployed and the pipeline runs again.
 
 A fix is committed, or opened as a pull request, only when the verification after it passed. One that ends in `fail`, `unknown` or `not_applicable`, or does not run, keeps the fix out, and a `not_applicable` after a fix fails the step: the fix was not verified. On a deployed URL, where no verification can follow the fix, the fix lands as before. The local engine follows the same rule with its own last verdict.
 
