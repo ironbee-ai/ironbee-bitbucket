@@ -322,12 +322,15 @@ test('run.sh: the application is started and stopped through the process-group h
 test('run.sh: the CLI runs under watch-app.js only for the application this pipe started', () => {
   const watched = (port) => new RegExp(`if \\[ -n "\\$${port}" \\]; then\\n\\s+node "\\$IRONBEE_BITBUCKET_HOME/scripts/watch-app\\.js" --port "\\$${port}" --output \\.ironbee/raw-output\\.txt \\\\\\n\\s+-- ironbee verify run "\\$VERIFICATION_TYPE" "\\$\\{ARGS\\[@\\]\\}"\\n\\s+else\\n\\s+ironbee verify run "\\$VERIFICATION_TYPE" "\\$\\{ARGS\\[@\\]\\}" > \\.ironbee/raw-output\\.txt\\n\\s+fi\\n\\s+EXIT_CODE=\\$\\?`);
   const verify = stepBody('step_platform_verify');
-  assert.match(verify, /\n\s+export APP_PORT="\$PLAN_target_port"\n/);
-  assert.match(verify, watched('APP_PORT'));
+  // The port reaches the step's script alone: exported, it would reach the
+  // restarted application too, as a name it may well read.
+  assert.match(verify, /\n\s+WATCH_PORT="\$PLAN_target_port"\n\s+set \+e\n/);
+  assert.match(verify, watched('WATCH_PORT'));
+  assert.doesNotMatch(verify, /export [A-Z_]*PORT=/);
   const reverify = stepBody('step_platform_reverify');
-  assert.match(reverify, /\n\s+export APP_PORT="\$PLAN_target_port"\n/);
-  assert.match(reverify, /restart_app\n(\s+#[^\n]*\n)*\s+WATCH_PORT=''\n\s+if \[ -z "\$APP_RESTART_COMMAND" \]; then\n\s+WATCH_PORT="\$APP_PORT"\n\s+fi\n/);
+  assert.match(reverify, /restart_app\n(\s+#[^\n]*\n)*\s+WATCH_PORT=''\n\s+if \[ -z "\$APP_RESTART_COMMAND" \]; then\n\s+WATCH_PORT="\$PLAN_target_port"\n\s+fi\n/);
   assert.match(reverify, watched('WATCH_PORT'));
+  assert.doesNotMatch(reverify, /export [A-Z_]*PORT=/);
 });
 
 // A push measures from where it left its destination branch, read in the plan

@@ -342,7 +342,7 @@ function waitingIronbee(seconds) {
  * The re-verification step alone, its function read out of run.sh (sourcing
  * defines the helpers only), what the first start left an exit status of 1.
  */
-function reverify({ restart, start, seconds }) {
+function reverify({ restart, start, seconds, env = {} }) {
   const dir = tempDir();
   const cli = waitingIronbee(seconds);
   const port = closedPort();
@@ -355,8 +355,8 @@ function reverify({ restart, start, seconds }) {
     INPUT_APP_RESTART_COMMAND="$RESTART"; INPUT_APP_START_COMMAND="$START"; INPUT_APP_BUILD_COMMAND=''
     run_step platform-reverify "Re-verify after the fix" step_platform_reverify
     echo "code=$PLATFORM_REVERIFY_exit_code"
-  `], { encoding: 'utf8', env: { PATH: `${cli.bin}${path.delimiter}${process.env.PATH}`, RESTART: restart, START: start } });
-  return { stdout: result.stdout, notes: cli.notes(), job: fs.readFileSync(path.join(dir, '.ironbee', 'artifacts', 'job.json'), 'utf8') };
+  `], { encoding: 'utf8', env: { PATH: `${cli.bin}${path.delimiter}${process.env.PATH}`, RESTART: restart, START: start, ...env } });
+  return { dir, stdout: result.stdout, notes: cli.notes(), job: fs.readFileSync(path.join(dir, '.ironbee', 'artifacts', 'job.json'), 'utf8') };
 }
 
 test('reverify: the pipe\'s own restart is watched as the first start was', () => {
@@ -365,6 +365,16 @@ test('reverify: the pipe\'s own restart is watched as the first start was', () =
   assert.match(run.stdout, /^code=2$/m);
   assert.equal(run.notes, 'signalled\n');
   assert.match(run.job, /^\{"error":\{"message":"the application exited with status 4 /);
+});
+
+// The restarted application sees the job's environment as the first start did:
+// nothing of the watch, and a port variable of its own left as it was.
+test('reverify: the restarted application gets no port of the pipe\'s', () => {
+  const run = reverify({ restart: '', start: 'env > app-env.txt; sleep 30', seconds: 2, env: { APP_PORT: '8081' } });
+  const seen = fs.readFileSync(path.join(run.dir, 'app-env.txt'), 'utf8');
+  assert.match(seen, /^APP_PORT=8081$/m);
+  assert.doesNotMatch(seen, /^WATCH_PORT=/m);
+  spawnSync('bash', ['-c', `kill -- -"$(cat '${path.join(run.dir, '.ironbee', 'app.pid')}')"`]);
 });
 
 // A restart command runs to completion and starts nothing this pipe watches:

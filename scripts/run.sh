@@ -1069,8 +1069,6 @@ step_platform_verify() {
   export INPUT_APP_SECRET_HEADERS
   # The CLI's target word, `web` or `api`, checked by the plan.
   export VERIFICATION_TYPE="$PLAN_verification_type"
-  # A tunnel target's port: the application the step before started.
-  export APP_PORT="$PLAN_target_port"
 
   mkdir -p .ironbee/artifacts
 
@@ -1111,9 +1109,12 @@ step_platform_verify() {
 
   # The application this pipe started is watched while the CLI waits for its
   # port, and one that exits with an error first ends the wait.
+  # A tunnel target's port, held in a plain variable so that no other
+  # process's environment gets it.
+  WATCH_PORT="$PLAN_target_port"
   set +e
-  if [ -n "$APP_PORT" ]; then
-    node "$IRONBEE_BITBUCKET_HOME/scripts/watch-app.js" --port "$APP_PORT" --output .ironbee/raw-output.txt \
+  if [ -n "$WATCH_PORT" ]; then
+    node "$IRONBEE_BITBUCKET_HOME/scripts/watch-app.js" --port "$WATCH_PORT" --output .ironbee/raw-output.txt \
       -- ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}"
   else
     ironbee verify run "$VERIFICATION_TYPE" "${ARGS[@]}" > .ironbee/raw-output.txt
@@ -1358,7 +1359,6 @@ step_platform_reverify() {
   export IRONBEE_COLLECTOR_URL="$PLAN_collector_url"
   export USER_PROMPT="$INPUT_VERIFICATION_PROMPT"
   export VERIFICATION_TYPE="$PLAN_verification_type"
-  export APP_PORT="$PLAN_target_port"
 
   if [ -n "$API_URL_OVERRIDE" ]; then
     export IRONBEE_API_URL="$API_URL_OVERRIDE"
@@ -1366,11 +1366,12 @@ step_platform_reverify() {
 
   # The running application is the pre-fix code, and is replaced first.
   restart_app
-  # The pipe's own restart starts it as the first start did, and is watched
-  # the same way; an APP_RESTART_COMMAND has run to completion.
+  # The pipe's own restart starts the application as the first start did,
+  # and is watched the same way; an APP_RESTART_COMMAND has run to completion.
+  # Set after the restart, so the application never sees it.
   WATCH_PORT=''
   if [ -z "$APP_RESTART_COMMAND" ]; then
-    WATCH_PORT="$APP_PORT"
+    WATCH_PORT="$PLAN_target_port"
   fi
 
   ARGS=()
